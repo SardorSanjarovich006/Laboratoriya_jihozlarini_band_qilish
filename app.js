@@ -273,12 +273,30 @@ async function enterApp(user) {
 }
 
 async function requestApi(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...options.headers },
-    credentials: "same-origin"
-  });
-  const result = await response.json();
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...options.headers },
+      credentials: "same-origin"
+    });
+  } catch {
+    throw new Error("Ilova serveriga ulanib bo‘lmadi. Loyiha papkasida `npm start` ishga tushirib, http://localhost:3000 manzilini oching.");
+  }
+
+  if (!(response.headers.get("content-type") || "").includes("application/json")) {
+    if (response.status === 404) {
+      throw new Error("API topilmadi. Ilovani VS Code Live Server bilan emas, loyiha papkasida `npm start` orqali ishga tushirib, http://localhost:3000 manzilini oching.");
+    }
+    throw new Error(`Server JSON o‘rniga boshqa javob qaytardi (HTTP ${response.status}). Server sozlamalarini tekshiring.`);
+  }
+
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error("Server JSON javobi noto‘g‘ri formatda. Server loglarini tekshiring.");
+  }
   if (!response.ok) {
     const error = new Error(result.error || "So‘rov bajarilmadi.");
     error.requiresTotp = Boolean(result.requiresTotp);

@@ -10,6 +10,8 @@ Node.js o‘rnatilgan bo‘lishi kerak:
 2. `npm start`
 3. Brauzerda `http://localhost:3000` manzilini oching.
 
+Ilovani VS Code Live Server, `file://` yoki boshqa statik hosting orqali ochmang: ular `/api/...` endpointlarini bajarmaydi va Google kirishi hamda ro‘yxatdan o‘tish 404 qaytaradi. Brauzer manzili Node.js serverining manzili (`http://localhost:3000`) bo‘lishi kerak.
+
 Ilova foydalanuvchilarni `data/users.json` faylida saqlaydi. Parollar ochiq matnda emas, bcrypt bilan 12 raundda xeshlangan holda yoziladi. Ushbu fayl Git tomonidan e’tiborsiz qoldiriladi.
 
 ## Hisob va rollar
