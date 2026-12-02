@@ -356,7 +356,7 @@ document.getElementById("bookingForm").addEventListener("submit", event => {
     status: "pending"
   });
   saveState();
-  document.getElementById("bookingDialog").close();
+  document.getElementById("bookingDialog1").close();
   event.target.reset();
   renderBookings();
   showToast("Laborant tasdig‘i uchun so‘rov yuborildi.");
