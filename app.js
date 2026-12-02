@@ -73,6 +73,7 @@ function setView(name) {
   if (name === "equipment") renderEquipment();
   if (name === "bookings") renderBookings();
   if (name === "certificate") renderCertificate();
+  if (name === "report") renderReport();
 }
 
 function renderEquipment() {
@@ -103,6 +104,8 @@ function renderBookings() {
           <button onclick="decideBooking(${booking.id}, 'approved')">Tasdiqlash</button>
           <button class="secondary" onclick="decideBooking(${booking.id}, 'rejected')">Rad etish</button>
         </div>`
+      : state.currentRole === "student" && booking.status !== "rejected"
+        ? `<button class="secondary" onclick="cancelBooking(${booking.id})">Bekor qilish</button>`
       : "";
     const label = { pending: "Kutilmoqda", approved: "Tasdiqlangan", rejected: "Rad etilgan" }[booking.status];
     return `<article class="booking">
@@ -115,11 +118,31 @@ function renderBookings() {
     </article>`;
   }).join("") : `<div class="card" style="padding:24px">Bandlashlar topilmadi.</div>`;
 
-  if (state.currentRole === "chair") {
-    document.querySelector("#bookingTab").textContent = "Hisobot";
-  } else {
-    document.querySelector("#bookingTab").textContent = "Bandlashlar";
-  }
+  document.querySelector("#bookingTab").textContent = "Bandlashlar";
+}
+
+function renderReport() {
+  const counts = {
+    total: state.bookings.length,
+    pending: state.bookings.filter(booking => booking.status === "pending").length,
+    approved: state.bookings.filter(booking => booking.status === "approved").length,
+    rejected: state.bookings.filter(booking => booking.status === "rejected").length
+  };
+
+  document.getElementById("reportStats").innerHTML = `
+    <article><span>Jami</span><strong>${counts.total}</strong></article>
+    <article><span>Kutilmoqda</span><strong>${counts.pending}</strong></article>
+    <article><span>Tasdiqlangan</span><strong>${counts.approved}</strong></article>
+    <article><span>Rad etilgan</span><strong>${counts.rejected}</strong></article>`;
+
+  document.getElementById("equipmentReport").innerHTML = EQUIPMENT.map(equipment => {
+    const bookings = state.bookings.filter(booking => booking.equipmentId === equipment.id);
+    const approved = bookings.filter(booking => booking.status === "approved").length;
+    return `<article class="report-row">
+      <div><strong>${equipment.name}</strong><p>${equipment.room}</p></div>
+      <div class="report-values"><span>Jami: ${bookings.length}</span><span>Tasdiqlangan: ${approved}</span></div>
+    </article>`;
+  }).join("");
 }
 
 function renderCertificate() {
@@ -159,6 +182,25 @@ function decideBooking(id, decision) {
   showToast(decision === "approved" ? "Bandlash tasdiqlandi." : "Bandlash rad etildi.");
 }
 
+function cancelBooking(id) {
+  const booking = state.bookings.find(item => item.id === id);
+  if (!booking || booking.studentId !== USERS.student.id) return;
+  state.bookings = state.bookings.filter(item => item.id !== id);
+  saveState();
+  renderBookings();
+  showToast("Bandlash bekor qilindi.");
+}
+
+function hasBookingConflict(equipmentId, date, startTime, endTime) {
+  return state.bookings.some(booking =>
+    booking.equipmentId === equipmentId &&
+    booking.date === date &&
+    booking.status !== "rejected" &&
+    startTime < booking.endTime &&
+    endTime > booking.startTime
+  );
+}
+
 function renewCertificate() {
   const next = new Date();
   next.setFullYear(next.getFullYear() + 1);
@@ -184,6 +226,8 @@ function login(role) {
   document.getElementById("logoutButton").hidden = false;
   document.getElementById("sessionName").textContent = `${USERS[role].name} · ${USERS[role].role}`;
   document.getElementById("certificateTab").hidden = role !== "student";
+  document.getElementById("reportTab").hidden = role !== "chair";
+  document.getElementById("bookingTab").hidden = false;
   setView("equipment");
 }
 
@@ -223,11 +267,22 @@ document.getElementById("bookingForm").addEventListener("submit", event => {
     showToast("Sana va vaqtlarni to‘g‘ri kiriting.");
     return;
   }
+  if (date < todayISO()) {
+    showToast("O‘tgan sanaga bandlash amalga oshirilmaydi.");
+    return;
+  }
+
+  const equipmentId = document.getElementById("equipmentId").value;
+  if (hasBookingConflict(equipmentId, date, startTime, endTime)) {
+    document.getElementById("bookingDialog").close();
+    showToast("Bu jihoz tanlangan vaqtda band.");
+    return;
+  }
 
   state.bookings.push({
     id: Date.now(),
     studentId: USERS.student.id,
-    equipmentId: document.getElementById("equipmentId").value,
+    equipmentId,
     date,
     startTime,
     endTime,

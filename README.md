@@ -16,3 +16,9 @@ Talaba jihozni band qila olishi uchun `S-2402-21` identifikatoriga biriktirilgan
 - amal qilish muddati bugungi sanadan keyin bo‘lishi kerak.
 
 Sertifikat muddati tugaganda ruxsat avtomatik o‘chadi. Talaba sertifikat bo‘limida sertifikatni yangilashi mumkin.
+
+## Rollarga ko‘ra imkoniyatlar
+
+- **Talaba:** mavjud jihozlarni ko‘rish, bandlash so‘rovini yuborish va o‘z so‘rovlarini bekor qilish.
+- **Laborant:** barcha so‘rovlarni ko‘rish, kutilayotgan so‘rovlarni tasdiqlash yoki rad etish.
+- **Kafedra mudiri:** barcha bandlashlarni ko‘rish va umumiy statistik hisobotni yuritish.

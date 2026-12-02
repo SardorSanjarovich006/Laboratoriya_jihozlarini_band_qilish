@@ -37,6 +37,7 @@
         <button class="tab active" data-view="equipment">Jihozlar</button>
         <button class="tab" data-view="bookings" id="bookingTab">Bandlashlar</button>
         <button class="tab" data-view="certificate" id="certificateTab">Sertifikat</button>
+        <button class="tab" data-view="report" id="reportTab" hidden>Hisobot</button>
       </nav>
 
       <section id="equipmentView" class="view">
@@ -68,6 +69,17 @@
           <div id="certificateStatus"></div>
           <div id="certificateActions"></div>
         </div>
+      </section>
+
+      <section id="reportView" class="view" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Kafedra statistikasi</p>
+            <h2>Bandlashlar hisoboti</h2>
+          </div>
+        </div>
+        <div id="reportStats" class="stats"></div>
+        <div id="equipmentReport" class="report-list"></div>
       </section>
     </section>
   </main>

@@ -108,6 +108,30 @@ input, select {
 }
 .booking-actions { display: flex; gap: 8px; }
 .certificate-card { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 22px; padding: 24px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+.stats article {
+  display: grid;
+  gap: 6px;
+  padding: 18px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.stats span { color: var(--muted); }
+.stats strong { font-size: 26px; color: var(--navy); }
+.report-list { display: grid; gap: 10px; }
+.report-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 18px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.report-row p { margin: 4px 0 0; color: var(--muted); }
+.report-values { display: flex; gap: 16px; color: var(--muted); }
 dialog {
   width: min(430px, calc(100% - 32px));
   border: 0;
@@ -137,4 +161,7 @@ dialog::backdrop { background: rgba(19,35,58,.5); }
   .session { flex-direction: column; align-items: flex-end; }
   .certificate-card { grid-template-columns: 1fr; }
   .booking { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .report-row { align-items: flex-start; flex-direction: column; }
+  .report-values { flex-wrap: wrap; }
 }
