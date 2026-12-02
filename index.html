@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Laboratoriya jihozlarini band qilish</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">AMIT-KUN-AX-UZ-2402</p>
+      <h1>Laboratoriya bandlash tizimi</h1>
+    </div>
+    <div class="session">
+      <span id="sessionName">Tizimga kirish</span>
+      <button id="logoutButton" class="secondary" hidden>Chiqish</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="loginView" class="card login-card">
+      <h2>Tizimga kirish</h2>
+      <p>Rolni tanlang va demo foydalanuvchi sifatida davom eting.</p>
+      <label>Foydalanuvchi
+        <select id="roleSelect">
+          <option value="student">Talaba — Sardor Jonimqulov</option>
+          <option value="lab">Laborant — Dilnoza Karimova</option>
+          <option value="chair">Kafedra mudiri — Otabek Raimov</option>
+        </select>
+      </label>
+      <button id="loginButton">Kirish</button>
+    </section>
+
+    <section id="appView" hidden>
+      <nav class="tabs" aria-label="Bo'limlar">
+        <button class="tab active" data-view="equipment">Jihozlar</button>
+        <button class="tab" data-view="bookings" id="bookingTab">Bandlashlar</button>
+        <button class="tab" data-view="certificate" id="certificateTab">Sertifikat</button>
+      </nav>
+
+      <section id="equipmentView" class="view">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Mavjud jihozlar</p>
+            <h2>Jihozlar katalogi</h2>
+          </div>
+        </div>
+        <div id="equipmentGrid" class="grid"></div>
+      </section>
+
+      <section id="bookingsView" class="view" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Buyurtmalar</p>
+            <h2>Bandlashlar</h2>
+          </div>
+        </div>
+        <div id="bookingList" class="list"></div>
+      </section>
+
+      <section id="certificateView" class="view" hidden>
+        <div class="card certificate-card">
+          <div>
+            <p class="eyebrow">Xavfsizlik atributi</p>
+            <h2>Xavfsizlik instruktaji sertifikati</h2>
+          </div>
+          <div id="certificateStatus"></div>
+          <div id="certificateActions"></div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="bookingDialog">
+    <form id="bookingForm" method="dialog">
+      <h2>Jihozni band qilish</h2>
+      <input type="hidden" id="equipmentId">
+      <label>Sana
+        <input type="date" id="bookingDate" required>
+      </label>
+      <label>Boshlanish vaqti
+        <input type="time" id="startTime" required>
+      </label>
+      <label>Tugash vaqti
+        <input type="time" id="endTime" required>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="cancelBooking" class="secondary">Bekor qilish</button>
+        <button type="submit">So‘rov yuborish</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

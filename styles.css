@@ -1,0 +1,140 @@
+:root {
+  --navy: #13233a;
+  --blue: #2474a6;
+  --cyan: #20a4b0;
+  --cream: #f4f1e8;
+  --ink: #1d2937;
+  --muted: #687386;
+  --line: #dce2e8;
+  --success: #23866d;
+  --danger: #b44c4c;
+  --warning: #a87520;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: "Segoe UI", Arial, sans-serif;
+  color: var(--ink);
+  background: linear-gradient(135deg, #edf3f5 0%, var(--cream) 100%);
+}
+button, input, select { font: inherit; }
+button {
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 16px;
+  background: var(--blue);
+  color: white;
+  cursor: pointer;
+  font-weight: 700;
+}
+button:hover { filter: brightness(0.95); }
+button:disabled { background: #aeb7bf; cursor: not-allowed; }
+.secondary { background: #e9eef2; color: var(--ink); }
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 18px 5%;
+  color: white;
+  background: var(--navy);
+  border-bottom: 4px solid var(--cyan);
+}
+h1, h2, p { margin-top: 0; }
+h1 { margin-bottom: 0; font-size: 24px; }
+h2 { margin-bottom: 8px; }
+.eyebrow {
+  margin-bottom: 4px;
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.topbar .eyebrow { color: #84d6dc; }
+.session { display: flex; align-items: center; gap: 12px; }
+main { width: min(1100px, 90%); margin: 32px auto; }
+.card {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(19, 35, 58, .08);
+}
+.login-card { width: min(430px, 100%); margin: 10vh auto; padding: 32px; }
+label { display: grid; gap: 7px; margin: 18px 0; color: var(--muted); font-weight: 700; }
+input, select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 11px;
+  background: white;
+  color: var(--ink);
+}
+.tabs { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.tab { border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); }
+.tab.active { background: white; color: var(--blue); box-shadow: inset 0 -3px var(--cyan); }
+.section-heading { display: flex; justify-content: space-between; align-items: end; margin-bottom: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+.equipment {
+  padding: 20px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.equipment h3 { margin: 8px 0; }
+.equipment p { color: var(--muted); }
+.status {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 800;
+}
+.status.available, .status.approved { background: #dff3ec; color: var(--success); }
+.status.pending { background: #fff0d1; color: var(--warning); }
+.status.expired, .status.rejected { background: #f4dddd; color: var(--danger); }
+.status.active { background: #dcecf4; color: var(--blue); }
+.list { display: grid; gap: 12px; }
+.booking {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 18px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.booking-actions { display: flex; gap: 8px; }
+.certificate-card { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 22px; padding: 24px; }
+dialog {
+  width: min(430px, calc(100% - 32px));
+  border: 0;
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(19,35,58,.24);
+}
+dialog::backdrop { background: rgba(19,35,58,.5); }
+#bookingForm { padding: 8px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  max-width: 360px;
+  padding: 14px 18px;
+  border-radius: 8px;
+  background: var(--navy);
+  color: white;
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+  transition: .2s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+@media (max-width: 700px) {
+  .topbar { align-items: flex-start; }
+  .session { flex-direction: column; align-items: flex-end; }
+  .certificate-card { grid-template-columns: 1fr; }
+  .booking { grid-template-columns: 1fr; }
+}
