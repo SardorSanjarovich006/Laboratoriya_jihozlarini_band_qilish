@@ -12,6 +12,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   min-height: 100vh;
@@ -62,6 +63,7 @@ main { width: min(1100px, 90%); margin: 32px auto; }
   box-shadow: 0 10px 28px rgba(19, 35, 58, .08);
 }
 .login-card { width: min(430px, 100%); margin: 10vh auto; padding: 32px; }
+.login-card form > button { width: 100%; margin-top: 8px; }
 .auth-switch { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
 .auth-switch .tab { flex: 1; }
 .oauth-divider { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: var(--muted); }
@@ -78,7 +80,20 @@ main { width: min(1100px, 90%); margin: 32px auto; }
   background: white;
 }
 .google-button:hover { background: #f7f9fa; }
+.auth-retry { display: block; margin-top: 16px; color: var(--blue); text-align: center; }
 .auth-message { min-height: 20px; margin: 12px 0 0; color: var(--danger); }
+.security-card { width: min(620px, 100%); margin: 0 auto; padding: 28px; }
+.security-card > form > button, .security-card form button { width: 100%; }
+.security-card code {
+  display: block;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f4f7f9;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.totp-uri-label { margin: 16px 0 8px; color: var(--muted); }
+.security-card .auth-message { min-height: 20px; }
 label { display: grid; gap: 7px; margin: 18px 0; color: var(--muted); font-weight: 700; }
 input, select {
   width: 100%;

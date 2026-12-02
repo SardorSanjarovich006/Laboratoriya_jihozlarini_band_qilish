@@ -3,6 +3,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const bcrypt = require("bcryptjs");
+const nodemailer = require("nodemailer");
 
 const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
@@ -15,7 +16,14 @@ const MAX_BODY_BYTES = 16 * 1024;
 const sessions = new Map();
 const googleFlows = new Map();
 const loginAttempts = new Map();
+const accountLoginAttempts = new Map();
 const registrationAttempts = new Map();
+const passwordResetAttempts = new Map();
+const totpAttempts = new Map();
+const googleTotpAttempts = new Map();
+const passwordResetTokens = new Map();
+const pendingTotpSetups = new Map();
+const pendingTotpLogins = new Map();
 const pendingRegistrations = new Set();
 let users = [];
 let dummyPasswordHash;
@@ -47,6 +55,11 @@ function googleFlowCookie(name, value, maxAge = GOOGLE_FLOW_TTL_MS / 1000) {
   return `${name}=${value}; HttpOnly; SameSite=Lax; Path=/api/auth/google/callback; Max-Age=${maxAge}${secure}`;
 }
 
+function totpChallengeCookie(value, maxAge = 5 * 60) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `lab_totp_challenge=${value}; HttpOnly; SameSite=Lax; Path=/api/auth/totp/google-confirm; Max-Age=${maxAge}${secure}`;
+}
+
 function getSessionUser(request) {
   const token = getCookie(request, "lab_session");
   const session = sessions.get(token);
@@ -59,7 +72,13 @@ function getSessionUser(request) {
 }
 
 function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email, role: user.role };
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    totpEnabled: Boolean(user.totpSecretEncrypted)
+  };
 }
 
 function createSession(response, user) {
@@ -245,6 +264,29 @@ async function finishGoogleAuth(request, response, url) {
       throw new Error("Google ID token tekshiruvi muvaffaqiyatsiz.");
     }
     const user = await authenticateGoogleIdentity(payload);
+    if (user.totpSecretEncrypted) {
+      const now = Date.now();
+      for (const [hash, challenge] of pendingTotpLogins) {
+        if (challenge.expiresAt <= now) pendingTotpLogins.delete(hash);
+      }
+      if (pendingTotpLogins.size >= 1000) {
+        redirectAuthError(response, "Kirish vaqtincha band. Keyinroq urinib ko‘ring.", cookieName);
+        return;
+      }
+      const challengeToken = crypto.randomBytes(32).toString("base64url");
+      const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
+      pendingTotpLogins.set(challengeHash, { userId: user.id, expiresAt: now + 5 * 60 * 1000 });
+      response.writeHead(303, {
+        Location: "/?totpLogin=1",
+        "Cache-Control": "no-store",
+        "Set-Cookie": [
+          googleFlowCookie(cookieName, "", 0),
+          totpChallengeCookie(challengeToken)
+        ]
+      });
+      response.end();
+      return;
+    }
     createSession(response, user);
     response.setHeader("Set-Cookie", [
       response.getHeader("Set-Cookie"),
@@ -304,27 +346,160 @@ function getAttemptBucket(request) {
   return request.socket.remoteAddress || "unknown";
 }
 
-function isRateLimited(request) {
-  const bucket = loginAttempts.get(getAttemptBucket(request));
-  if (!bucket) return false;
-  if (bucket.blockedUntil > Date.now()) return true;
-  if (bucket.windowStartedAt + 15 * 60 * 1000 <= Date.now()) {
-    loginAttempts.delete(getAttemptBucket(request));
-    return false;
-  }
-  return false;
+function recordFailedLogin(request, email) {
+  recordAttempt(loginAttempts, getAttemptBucket(request), 10, 15 * 60 * 1000);
+  recordAttempt(accountLoginAttempts, getAccountAttemptKey(email), 5, 15 * 60 * 1000);
 }
 
-function recordFailedLogin(request) {
-  const key = getAttemptBucket(request);
+function recordAttempt(attempts, key, limit, windowMs) {
   const now = Date.now();
-  const current = loginAttempts.get(key);
-  const bucket = !current || current.windowStartedAt + 15 * 60 * 1000 <= now
+  const current = attempts.get(key);
+  const bucket = !current || current.windowStartedAt + windowMs <= now
     ? { count: 0, windowStartedAt: now, blockedUntil: 0 }
     : current;
   bucket.count += 1;
-  if (bucket.count >= 10) bucket.blockedUntil = now + 15 * 60 * 1000;
-  loginAttempts.set(key, bucket);
+  if (bucket.count >= limit) bucket.blockedUntil = now + windowMs;
+  attempts.set(key, bucket);
+}
+
+function isAttemptBlocked(attempts, key, limit, windowMs) {
+  const bucket = attempts.get(key);
+  if (!bucket) return false;
+  if (bucket.blockedUntil > Date.now()) return true;
+  if (bucket.windowStartedAt + windowMs <= Date.now()) {
+    attempts.delete(key);
+    return false;
+  }
+  return bucket.count >= limit;
+}
+
+function getAccountAttemptKey(email) {
+  return crypto.createHash("sha256").update(email).digest("hex");
+}
+
+function isRateLimited(request, email) {
+  return isAttemptBlocked(loginAttempts, getAttemptBucket(request), 10, 15 * 60 * 1000) ||
+    isAttemptBlocked(accountLoginAttempts, getAccountAttemptKey(email), 5, 15 * 60 * 1000);
+}
+
+function getTotpEncryptionKey() {
+  const encoded = process.env.TOTP_ENCRYPTION_KEY || "";
+  const key = Buffer.from(encoded, "base64");
+  if (key.length !== 32 || key.toString("base64").replace(/=+$/, "") !== encoded.replace(/=+$/, "")) {
+    throw new Error("TOTP_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
+  }
+  return key;
+}
+
+function encryptTotpSecret(secret, key) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), ciphertext].map(part => part.toString("base64url")).join(".");
+}
+
+function decryptTotpSecret(encrypted, key) {
+  const [iv, tag, ciphertext, extra] = encrypted.split(".");
+  if (!iv || !tag || !ciphertext || extra) throw new Error("Stored TOTP secret is invalid.");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", Buffer.from(iv, "base64url"), Buffer.from(tag, "base64url"));
+  decipher.setAuthTag(Buffer.from(tag, "base64url"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(ciphertext, "base64url")),
+    decipher.final()
+  ]).toString("utf8");
+}
+
+function encodeBase32(buffer) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  let encoded = "";
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      encoded += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) encoded += alphabet[(value << (5 - bits)) & 31];
+  return encoded;
+}
+
+function decodeBase32(value) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let buffer = 0;
+  const decoded = [];
+  for (const character of value) {
+    const digit = alphabet.indexOf(character);
+    if (digit < 0) throw new Error("Stored TOTP secret is invalid.");
+    buffer = (buffer << 5) | digit;
+    bits += 5;
+    if (bits >= 8) {
+      decoded.push((buffer >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(decoded);
+}
+
+function createTotpCode(secret, timestamp = Date.now()) {
+  const counter = Math.floor(timestamp / 30000);
+  const message = Buffer.alloc(8);
+  message.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  message.writeUInt32BE(counter >>> 0, 4);
+  const digest = crypto.createHmac("sha1", decodeBase32(secret)).update(message).digest();
+  const offset = digest[digest.length - 1] & 15;
+  const binary = ((digest[offset] & 127) << 24) |
+    ((digest[offset + 1] & 255) << 16) |
+    ((digest[offset + 2] & 255) << 8) |
+    (digest[offset + 3] & 255);
+  return String(binary % 1000000).padStart(6, "0");
+}
+
+function getVerifiedTotpStep(secret, code, timestamp = Date.now()) {
+  if (typeof code !== "string" || !/^\d{6}$/.test(code)) return null;
+  const supplied = Buffer.from(code);
+  const currentStep = Math.floor(timestamp / 30000);
+  let verifiedStep = null;
+  for (const step of [-1, 0, 1]) {
+    const expected = Buffer.from(createTotpCode(secret, (currentStep + step) * 30000));
+    if (crypto.timingSafeEqual(supplied, expected)) verifiedStep = currentStep + step;
+  }
+  return verifiedStep;
+}
+
+function createMailTransport() {
+  const { SMTP_HOST, SMTP_USER, SMTP_PASSWORD, SMTP_FROM } = process.env;
+  const port = Number(process.env.SMTP_PORT || 587);
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASSWORD || !SMTP_FROM || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("SMTP sozlamalari to‘liq emas.");
+  }
+  const baseUrl = process.env.APP_BASE_URL || "";
+  let appUrl;
+  try {
+    appUrl = new URL(baseUrl);
+  } catch {
+    throw new Error("APP_BASE_URL noto‘g‘ri sozlangan.");
+  }
+  const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(appUrl.hostname);
+  if ((appUrl.protocol !== "https:" && !(appUrl.protocol === "http:" && localHost)) ||
+      appUrl.pathname !== "/" || appUrl.search || appUrl.hash || appUrl.username || appUrl.password) {
+    throw new Error("APP_BASE_URL HTTPS manzil bo‘lishi kerak (localhost bundan mustasno).");
+  }
+  const secure = process.env.SMTP_SECURE === "true";
+  return {
+    transporter: nodemailer.createTransport({
+      host: SMTP_HOST,
+      port,
+      secure,
+      requireTLS: !secure,
+      auth: { user: SMTP_USER, pass: SMTP_PASSWORD }
+    }),
+    from: SMTP_FROM,
+    baseUrl: appUrl.origin
+  };
 }
 
 function allowRegistration(request) {
@@ -405,6 +580,315 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  if (request.method === "POST" && url.pathname === "/api/auth/totp/google-confirm") {
+    const challengeToken = getCookie(request, "lab_totp_challenge");
+    const challengeHash = /^[A-Za-z0-9_-]{43}$/.test(challengeToken)
+      ? crypto.createHash("sha256").update(challengeToken).digest("hex")
+      : "";
+    const challenge = pendingTotpLogins.get(challengeHash);
+    if (!challenge || challenge.expiresAt <= Date.now()) {
+      pendingTotpLogins.delete(challengeHash);
+      sendJson(response, 401, { error: "Kirish tasdiqlash seansi yaroqsiz yoki muddati tugagan." }, {
+        "Set-Cookie": totpChallengeCookie("", 0)
+      });
+      return;
+    }
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+      return;
+    }
+    if (isAttemptBlocked(googleTotpAttempts, challenge.userId, 5, 15 * 60 * 1000)) {
+      sendJson(response, 429, { error: "Kod urinishlari ko‘p. Keyinroq qayta urinib ko‘ring." });
+      return;
+    }
+    const user = users.find(item => item.id === challenge.userId);
+    if (!user || !user.totpSecretEncrypted) {
+      pendingTotpLogins.delete(challengeHash);
+      sendJson(response, 401, { error: "Kirish tasdiqlash seansi yaroqsiz." }, {
+        "Set-Cookie": totpChallengeCookie("", 0)
+      });
+      return;
+    }
+    let secret;
+    try {
+      secret = decryptTotpSecret(user.totpSecretEncrypted, getTotpEncryptionKey());
+    } catch (error) {
+      console.error("TOTP verification configuration error:", error.message);
+      sendJson(response, 503, { error: "Ikki bosqichli tasdiqlash vaqtincha mavjud emas." });
+      return;
+    }
+    const verifiedStep = getVerifiedTotpStep(secret, body.code);
+    if (verifiedStep === null || (typeof user.totpLastUsedStep === "number" && verifiedStep <= user.totpLastUsedStep)) {
+      recordAttempt(googleTotpAttempts, challenge.userId, 5, 15 * 60 * 1000);
+      sendJson(response, 401, { error: "Tasdiqlash kodi noto‘g‘ri." });
+      return;
+    }
+    const previousStep = user.totpLastUsedStep;
+    user.totpLastUsedStep = verifiedStep;
+    try {
+      await persistUsers();
+    } catch (error) {
+      user.totpLastUsedStep = previousStep;
+      throw error;
+    }
+    pendingTotpLogins.delete(challengeHash);
+    googleTotpAttempts.delete(challenge.userId);
+    createSession(response, user);
+    response.setHeader("Set-Cookie", [
+      response.getHeader("Set-Cookie"),
+      totpChallengeCookie("", 0)
+    ]);
+    sendJson(response, 200, { user: publicUser(user) });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/password-reset/request") {
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+      return;
+    }
+
+    const email = normalizeEmail(body.email);
+    const ipKey = `ip:${getAttemptBucket(request)}`;
+    const emailKey = `email:${getAccountAttemptKey(email)}`;
+    if (isAttemptBlocked(passwordResetAttempts, ipKey, 5, 15 * 60 * 1000) ||
+        isAttemptBlocked(passwordResetAttempts, emailKey, 3, 15 * 60 * 1000)) {
+      sendJson(response, 429, { error: "So‘rovlar ko‘p. 15 daqiqadan keyin qayta urinib ko‘ring." });
+      return;
+    }
+    recordAttempt(passwordResetAttempts, ipKey, 5, 15 * 60 * 1000);
+    recordAttempt(passwordResetAttempts, emailKey, 3, 15 * 60 * 1000);
+
+    let mail;
+    try {
+      mail = createMailTransport();
+    } catch (error) {
+      console.error("Password reset mail configuration error:", error.message);
+      sendJson(response, 503, { error: "Parolni tiklash xizmati hozir sozlanmagan." });
+      return;
+    }
+
+    const user = validEmail(email) ? users.find(item => item.email === email) : null;
+    if (user) {
+      const now = Date.now();
+      for (const [hash, entry] of passwordResetTokens) {
+        if (entry.expiresAt <= now || entry.userId === user.id) passwordResetTokens.delete(hash);
+      }
+      const token = crypto.randomBytes(32).toString("base64url");
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      passwordResetTokens.set(tokenHash, { userId: user.id, expiresAt: now + 30 * 60 * 1000, used: false });
+      const resetUrl = `${mail.baseUrl}/?resetToken=${encodeURIComponent(token)}`;
+      try {
+        await mail.transporter.sendMail({
+          from: mail.from,
+          to: user.email,
+          subject: "Parolni tiklash",
+          text: `Parolingizni tiklash uchun 30 daqiqa ichida ushbu havolani oching:\n\n${resetUrl}\n\nAgar bu so‘rovni siz yubormagan bo‘lsangiz, xabarni e’tiborsiz qoldiring.`,
+          html: `<p>Parolingizni tiklash uchun 30 daqiqa ichida <a href="${resetUrl}">ushbu havolani oching</a>.</p><p>Agar bu so‘rovni siz yubormagan bo‘lsangiz, xabarni e’tiborsiz qoldiring.</p>`
+        });
+      } catch (error) {
+        passwordResetTokens.delete(tokenHash);
+        console.error("Password reset email delivery failed:", error.message);
+        sendJson(response, 503, { error: "Tiklash xatini yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring." });
+        return;
+      }
+    }
+    sendJson(response, 200, {
+      message: "Agar hisob mavjud bo‘lsa, parolni tiklash havolasi emailga yuborildi."
+    });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/password-reset/confirm") {
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+      return;
+    }
+    const token = typeof body.token === "string" ? body.token : "";
+    const password = body.password;
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token) || typeof password !== "string" ||
+        Buffer.byteLength(password, "utf8") < 12 || Buffer.byteLength(password, "utf8") > 72) {
+      sendJson(response, 400, { error: "Tiklash havolasi yoki yangi parol yaroqsiz. Parol 12–72 bayt bo‘lishi kerak." });
+      return;
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const entry = passwordResetTokens.get(tokenHash);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      passwordResetTokens.delete(tokenHash);
+      sendJson(response, 400, { error: "Tiklash havolasi yaroqsiz yoki muddati tugagan." });
+      return;
+    }
+    if (entry.used) {
+      sendJson(response, 400, { error: "Tiklash havolasi yaroqsiz yoki muddati tugagan." });
+      return;
+    }
+    const user = users.find(item => item.id === entry.userId);
+    if (!user) {
+      passwordResetTokens.delete(tokenHash);
+      sendJson(response, 400, { error: "Tiklash havolasi yaroqsiz yoki muddati tugagan." });
+      return;
+    }
+
+    entry.used = true;
+    const previousHash = user.passwordHash;
+    try {
+      user.passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+      await persistUsers();
+    } catch (error) {
+      user.passwordHash = previousHash;
+      entry.used = false;
+      throw error;
+    }
+    for (const [hash, reset] of passwordResetTokens) {
+      if (reset.userId === user.id) passwordResetTokens.delete(hash);
+    }
+    for (const [sessionToken, session] of sessions) {
+      if (session.userId === user.id) sessions.delete(sessionToken);
+    }
+    sendJson(response, 200, { message: "Parol yangilandi. Yangi parol bilan tizimga kiring." });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/totp/setup") {
+    const user = getSessionUser(request);
+    if (!user) {
+      sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
+      return;
+    }
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+      return;
+    }
+    if (!user.passwordHash || typeof body.password !== "string" ||
+        !await bcrypt.compare(body.password, user.passwordHash)) {
+      sendJson(response, 401, { error: "Joriy parol noto‘g‘ri yoki hisobda parol o‘rnatilmagan." });
+      return;
+    }
+    if (user.totpSecretEncrypted) {
+      sendJson(response, 409, { error: "Ikki bosqichli tasdiqlash allaqachon yoqilgan." });
+      return;
+    }
+
+    try {
+      getTotpEncryptionKey();
+    } catch (error) {
+      console.error("TOTP configuration error:", error.message);
+      sendJson(response, 503, { error: "Ikki bosqichli tasdiqlash serverda sozlanmagan." });
+      return;
+    }
+    const secret = encodeBase32(crypto.randomBytes(20));
+    const label = encodeURIComponent(`Laboratoriya bandlash tizimi:${user.email}`);
+    const issuer = encodeURIComponent("Laboratoriya bandlash tizimi");
+    pendingTotpSetups.set(user.id, { secret, expiresAt: Date.now() + 10 * 60 * 1000 });
+    sendJson(response, 200, {
+      secret,
+      otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`
+    });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/totp/confirm") {
+    const user = getSessionUser(request);
+    if (!user) {
+      sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
+      return;
+    }
+    const body = await readJson(request);
+    const pending = pendingTotpSetups.get(user.id);
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !pending || pending.expiresAt <= Date.now()) {
+      pendingTotpSetups.delete(user.id);
+      sendJson(response, 400, { error: "TOTP sozlash muddati tugagan. Qaytadan boshlang." });
+      return;
+    }
+    if (isAttemptBlocked(totpAttempts, user.id, 5, 15 * 60 * 1000)) {
+      sendJson(response, 429, { error: "Kod urinishlari ko‘p. 15 daqiqadan keyin qayta urinib ko‘ring." });
+      return;
+    }
+    let key;
+    try {
+      key = getTotpEncryptionKey();
+    } catch (error) {
+      console.error("TOTP configuration error:", error.message);
+      sendJson(response, 503, { error: "Ikki bosqichli tasdiqlash serverda sozlanmagan." });
+      return;
+    }
+    const verifiedStep = getVerifiedTotpStep(pending.secret, body.code);
+    if (verifiedStep === null) {
+      recordAttempt(totpAttempts, user.id, 5, 15 * 60 * 1000);
+      sendJson(response, 401, { error: "Tasdiqlash kodi noto‘g‘ri." });
+      return;
+    }
+    const encryptedSecret = encryptTotpSecret(pending.secret, key);
+    user.totpSecretEncrypted = encryptedSecret;
+    user.totpLastUsedStep = verifiedStep;
+    try {
+      await persistUsers();
+    } catch (error) {
+      delete user.totpSecretEncrypted;
+      delete user.totpLastUsedStep;
+      throw error;
+    }
+    pendingTotpSetups.delete(user.id);
+    totpAttempts.delete(user.id);
+    sendJson(response, 200, { user: publicUser(user) });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/totp/disable") {
+    const user = getSessionUser(request);
+    if (!user) {
+      sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
+      return;
+    }
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body) || !user.totpSecretEncrypted) {
+      sendJson(response, 400, { error: "Ikki bosqichli tasdiqlash yoqilmagan." });
+      return;
+    }
+    if (isAttemptBlocked(totpAttempts, user.id, 5, 15 * 60 * 1000)) {
+      sendJson(response, 429, { error: "Kod urinishlari ko‘p. 15 daqiqadan keyin qayta urinib ko‘ring." });
+      return;
+    }
+    let key;
+    try {
+      key = getTotpEncryptionKey();
+    } catch (error) {
+      console.error("TOTP configuration error:", error.message);
+      sendJson(response, 503, { error: "Ikki bosqichli tasdiqlash serverda sozlanmagan." });
+      return;
+    }
+    const validPassword = user.passwordHash && typeof body.password === "string" &&
+      await bcrypt.compare(body.password, user.passwordHash);
+    const secret = decryptTotpSecret(user.totpSecretEncrypted, key);
+    const verifiedStep = getVerifiedTotpStep(secret, body.code);
+    if (!validPassword || verifiedStep === null ||
+        (typeof user.totpLastUsedStep === "number" && verifiedStep <= user.totpLastUsedStep)) {
+      recordAttempt(totpAttempts, user.id, 5, 15 * 60 * 1000);
+      sendJson(response, 401, { error: "Parol yoki tasdiqlash kodi noto‘g‘ri." });
+      return;
+    }
+    const encryptedSecret = user.totpSecretEncrypted;
+    const previousStep = user.totpLastUsedStep;
+    delete user.totpSecretEncrypted;
+    delete user.totpLastUsedStep;
+    try {
+      await persistUsers();
+    } catch (error) {
+      user.totpSecretEncrypted = encryptedSecret;
+      user.totpLastUsedStep = previousStep;
+      throw error;
+    }
+    totpAttempts.delete(user.id);
+    sendJson(response, 200, { user: publicUser(user) });
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/auth/register") {
     if (!allowRegistration(request)) {
       sendJson(response, 429, { error: "Ro‘yxatdan o‘tish urinishlari ko‘p. 15 daqiqadan keyin qayta urinib ko‘ring." });
@@ -460,7 +944,7 @@ async function handleApi(request, response, url) {
       return;
     }
     const email = normalizeEmail(body.email);
-    if (isRateLimited(request)) {
+    if (isRateLimited(request, email)) {
       sendJson(response, 429, { error: "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring." });
       return;
     }
@@ -468,11 +952,46 @@ async function handleApi(request, response, url) {
     const password = typeof body.password === "string" ? body.password : "";
     const matches = await bcrypt.compare(password, user && user.passwordHash ? user.passwordHash : dummyPasswordHash);
     if (!user || !matches) {
-      recordFailedLogin(request);
+      recordFailedLogin(request, email);
       sendJson(response, 401, { error: "Email yoki parol noto‘g‘ri." });
       return;
     }
+
+    if (user.totpSecretEncrypted) {
+      if (typeof body.totpCode !== "string" || !body.totpCode) {
+        sendJson(response, 401, { error: "Ikki bosqichli tasdiqlash kodi kerak.", requiresTotp: true });
+        return;
+      }
+      let secret;
+      try {
+        secret = decryptTotpSecret(user.totpSecretEncrypted, getTotpEncryptionKey());
+      } catch (error) {
+        console.error("TOTP verification configuration error:", error.message);
+        sendJson(response, 503, { error: "Ikki bosqichli tasdiqlash vaqtincha mavjud emas." });
+        return;
+      }
+      if (isAttemptBlocked(accountLoginAttempts, getAccountAttemptKey(email), 5, 15 * 60 * 1000)) {
+        sendJson(response, 429, { error: "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring." });
+        return;
+      }
+      const verifiedStep = getVerifiedTotpStep(secret, body.totpCode);
+      if (verifiedStep === null ||
+          (typeof user.totpLastUsedStep === "number" && verifiedStep <= user.totpLastUsedStep)) {
+        recordFailedLogin(request, email);
+        sendJson(response, 401, { error: "Email, parol yoki tasdiqlash kodi noto‘g‘ri." });
+        return;
+      }
+      const previousStep = user.totpLastUsedStep;
+      user.totpLastUsedStep = verifiedStep;
+      try {
+        await persistUsers();
+      } catch (error) {
+        user.totpLastUsedStep = previousStep;
+        throw error;
+      }
+    }
     loginAttempts.delete(getAttemptBucket(request));
+    accountLoginAttempts.delete(getAccountAttemptKey(email));
     createSession(response, user);
     sendJson(response, 200, { user: publicUser(user) });
     return;
@@ -512,6 +1031,8 @@ async function handleRequest(request, response) {
   response.writeHead(200, {
     "Content-Type": file[1],
     "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
     "Cache-Control": "no-cache"
   });
   response.end(content);
@@ -528,6 +1049,7 @@ async function start() {
     users = [];
     await persistUsers();
   }
+  if (users.some(user => user.totpSecretEncrypted)) getTotpEncryptionKey();
   await provisionStaffFromEnvironment();
 
   const server = http.createServer((request, response) => {

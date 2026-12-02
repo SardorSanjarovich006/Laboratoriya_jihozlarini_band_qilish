@@ -43,6 +43,34 @@ Google OAuth oqimi Authorization Code + PKCE (S256), bir martalik `state` va `no
 
 Kirish holati 12 soatlik, `HttpOnly` va `SameSite=Lax` cookie bilan saqlanadi. Ishlab chiqarish muhitida `NODE_ENV=production` sozlang va HTTPS reverse proxy ortida ishlating.
 
+## Hisob xavfsizligi
+
+- Noto‘g‘ri kirish urinishlari IP manzil bo‘yicha 10 ta, email hisobi bo‘yicha 5 ta urinishdan keyin 15 daqiqaga cheklanadi.
+- Foydalanuvchi tizimdagi **Xavfsizlik** bo‘limidan TOTP ikki bosqichli tasdiqlashni yoqishi mumkin. Sozlash uchun joriy parol va authenticator ilovasi kerak; TOTP kaliti foydalanuvchi faylida AES-256-GCM bilan shifrlanadi. TOTP yoqilgan bo‘lsa, u Google orqali kirishda ham talab qilinadi.
+- TOTP ishlatadigan hisoblar uchun doimiy, maxfiy 32-baytli `TOTP_ENCRYPTION_KEY` yarating va saqlang. Bir martalik PowerShell key yaratish:
+
+```powershell
+$key = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+[Convert]::ToBase64String($key)
+```
+
+Natijani base64 qiymati sifatida secret manager’da saqlab, server muhitiga `TOTP_ENCRYPTION_KEY` nomi bilan kiriting. Serverda TOTP yoqilgan foydalanuvchilar bo‘lsa, ushbu kalitni yo‘qotish yoki almashtirish ularning authenticator kalitlarini ochib bo‘lmaydigan qiladi.
+
+- Parolni tiklash havolasi email orqali yuboriladi; token bir martalik, xeshlangan holda saqlanadi va 30 daqiqada tugaydi. Yakunlangan tiklash barcha faol sessiyalarni bekor qiladi. Xizmat uchun SMTP va ommaviy ilova manzilini sozlang:
+
+```text
+APP_BASE_URL=https://example.com
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=<SMTP foydalanuvchisi>
+SMTP_PASSWORD=<SMTP paroli>
+SMTP_FROM="Laboratoriya tizimi <no-reply@example.com>"
+```
+
+Mahalliy sinovda `APP_BASE_URL=http://localhost:3000` ishlatish mumkin. SMTP o‘rnatilmasa, tiklash so‘rovi bajarilmaydi va server xatolikni qayd etadi. SMTP maxfiy qiymatlarini repozitoriyga qo‘shmang.
+
 Bandlashlar va sertifikatlar avvalgi demo kabi brauzer `localStorage`-da saqlanadi; autentifikatsiya server tomonida, lekin ma’lumotlarni bir nechta foydalanuvchi o‘rtasida xavfsiz ulashish uchun ularni ham server API va ma’lumotlar bazasiga ko‘chirish kerak.
 
 ## ABAC qoidasi

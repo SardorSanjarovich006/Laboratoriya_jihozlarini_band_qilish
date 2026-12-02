@@ -33,7 +33,11 @@
         <label>Parol
           <input type="password" name="password" autocomplete="current-password" required>
         </label>
+        <label id="totpField" hidden>Tasdiqlash kodi
+          <input type="text" name="totpCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" disabled>
+        </label>
         <button type="submit">Kirish</button>
+        <button id="forgotPasswordButton" class="secondary" type="button">Parolni unutdingizmi?</button>
       </form>
       <form id="registerForm" hidden>
         <h2>Hisob yaratish</h2>
@@ -49,6 +53,33 @@
         </label>
         <button type="submit">Ro‘yxatdan o‘tish</button>
       </form>
+      <form id="passwordResetRequestForm" hidden>
+        <h2>Parolni tiklash</h2>
+        <p>Email manzilingizga tiklash havolasini yuboramiz.</p>
+        <label>Email
+          <input type="email" name="email" autocomplete="email" required>
+        </label>
+        <button type="submit">Tiklash havolasini yuborish</button>
+        <button class="secondary backToLogin" type="button">Kirishga qaytish</button>
+      </form>
+      <form id="passwordResetForm" hidden>
+        <h2>Yangi parol o‘rnatish</h2>
+        <label>Yangi parol (kamida 12 belgi)
+          <input type="password" name="password" autocomplete="new-password" minlength="12" required>
+        </label>
+        <input type="hidden" name="token">
+        <button type="submit">Parolni yangilash</button>
+        <button class="secondary backToLogin" type="button">Kirishga qaytish</button>
+      </form>
+      <form id="totpLoginForm" hidden>
+        <h2>Kirishni tasdiqlash</h2>
+        <p>Authenticator ilovangizdagi 6 xonali kodni kiriting.</p>
+        <label>Tasdiqlash kodi
+          <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+        </label>
+        <button type="submit">Tasdiqlash</button>
+        <a class="auth-retry" href="/api/auth/google/start">Google orqali qayta kirish</a>
+      </form>
       <div class="oauth-divider"><span>yoki</span></div>
       <a class="google-button" href="/api/auth/google/start">Google orqali kirish</a>
       <p id="authMessage" class="auth-message" role="status" aria-live="polite"></p>
@@ -60,6 +91,7 @@
         <button class="tab" data-view="bookings" id="bookingTab">Bandlashlar</button>
         <button class="tab" data-view="certificate" id="certificateTab">Sertifikat</button>
         <button class="tab" data-view="report" id="reportTab" hidden>Hisobot</button>
+        <button class="tab" data-view="security" id="securityTab">Xavfsizlik</button>
       </nav>
 
       <section id="equipmentView" class="view">
@@ -102,6 +134,46 @@
         </div>
         <div id="reportStats" class="stats"></div>
         <div id="equipmentReport" class="report-list"></div>
+      </section>
+
+      <section id="securityView" class="view" hidden>
+        <div class="card security-card">
+          <div>
+            <p class="eyebrow">Hisob xavfsizligi</p>
+            <h2>Ikki bosqichli tasdiqlash (TOTP)</h2>
+            <p id="totpStatus"></p>
+          </div>
+          <form id="totpSetupForm">
+            <p>Authenticator ilovasi bilan kirishni himoyalang. Sozlash uchun joriy parolingizni kiriting.</p>
+            <label>Joriy parol
+              <input type="password" name="password" autocomplete="current-password" required>
+            </label>
+            <button type="submit">TOTP sozlashni boshlash</button>
+          </form>
+          <div id="totpEnrollment" hidden>
+            <p>Authenticator ilovasiga ushbu kalitni qo‘lda kiriting. Kalit faqat sozlash vaqtida ko‘rsatiladi.</p>
+            <code id="totpSecret"></code>
+            <p class="totp-uri-label">Yoki provisioning URI:</p>
+            <code id="totpUri" class="totp-uri"></code>
+            <form id="totpConfirmForm">
+              <label>Ilovadagi 6 xonali kod
+                <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+              </label>
+              <button type="submit">TOTP ni yoqish</button>
+            </form>
+          </div>
+          <form id="totpDisableForm" hidden>
+            <p>TOTP ni o‘chirish uchun parolingiz va authenticator kodini tasdiqlang.</p>
+            <label>Joriy parol
+              <input type="password" name="password" autocomplete="current-password" required>
+            </label>
+            <label>Authenticator kodi
+              <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+            </label>
+            <button class="secondary" type="submit">TOTP ni o‘chirish</button>
+          </form>
+          <p id="securityMessage" class="auth-message" role="status" aria-live="polite"></p>
+        </div>
       </section>
     </section>
   </main>

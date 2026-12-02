@@ -227,6 +227,7 @@ function enterApp(user) {
   document.getElementById("certificateTab").hidden = user.role !== "student";
   document.getElementById("reportTab").hidden = user.role !== "chair";
   document.getElementById("bookingTab").hidden = false;
+  updateTotpSettings(user);
   setView("equipment");
 }
 
@@ -237,7 +238,11 @@ async function requestApi(path, options = {}) {
     credentials: "same-origin"
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "So‘rov bajarilmadi.");
+  if (!response.ok) {
+    const error = new Error(result.error || "So‘rov bajarilmadi.");
+    error.requiresTotp = Boolean(result.requiresTotp);
+    throw error;
+  }
   return result;
 }
 
@@ -245,20 +250,51 @@ function showAuthError(message) {
   document.getElementById("authMessage").textContent = message;
 }
 
-document.getElementById("showLogin").addEventListener("click", () => {
-  document.getElementById("loginForm").hidden = false;
-  document.getElementById("registerForm").hidden = true;
-  document.getElementById("showLogin").classList.add("active");
-  document.getElementById("showRegister").classList.remove("active");
+function showAuthMode(mode) {
+  document.getElementById("loginForm").hidden = mode !== "login";
+  document.getElementById("registerForm").hidden = mode !== "register";
+  document.getElementById("passwordResetRequestForm").hidden = mode !== "requestReset";
+  document.getElementById("passwordResetForm").hidden = mode !== "reset";
+  document.getElementById("totpLoginForm").hidden = mode !== "totpLogin";
+  const restrictedMode = mode === "requestReset" || mode === "reset" || mode === "totpLogin";
+  document.querySelector(".auth-switch").hidden = restrictedMode;
+  document.querySelector(".oauth-divider").hidden = restrictedMode;
+  document.querySelector(".google-button").hidden = restrictedMode;
+  document.getElementById("showLogin").classList.toggle("active", mode === "login");
+  document.getElementById("showRegister").classList.toggle("active", mode === "register");
   showAuthError("");
+}
+
+function updateTotpSettings(user) {
+  document.getElementById("totpStatus").textContent = user.totpEnabled
+    ? "TOTP yoqilgan. Tizimga kirishda parol bilan birga authenticator kodi ham so‘raladi."
+    : "TOTP o‘chirilgan.";
+  document.getElementById("totpSetupForm").hidden = user.totpEnabled;
+  document.getElementById("totpDisableForm").hidden = !user.totpEnabled;
+  document.getElementById("totpEnrollment").hidden = true;
+  document.getElementById("totpSecret").textContent = "";
+  document.getElementById("totpUri").textContent = "";
+  document.getElementById("securityMessage").textContent = "";
+}
+
+function showSecurityMessage(message) {
+  document.getElementById("securityMessage").textContent = message;
+}
+
+document.getElementById("showLogin").addEventListener("click", () => {
+  showAuthMode("login");
 });
 
 document.getElementById("showRegister").addEventListener("click", () => {
-  document.getElementById("loginForm").hidden = true;
-  document.getElementById("registerForm").hidden = false;
-  document.getElementById("showRegister").classList.add("active");
-  document.getElementById("showLogin").classList.remove("active");
-  showAuthError("");
+  showAuthMode("register");
+});
+
+document.getElementById("forgotPasswordButton").addEventListener("click", () => {
+  showAuthMode("requestReset");
+});
+
+document.querySelectorAll(".backToLogin").forEach(button => {
+  button.addEventListener("click", () => showAuthMode("login"));
 });
 
 document.getElementById("loginForm").addEventListener("submit", async event => {
@@ -267,11 +303,26 @@ document.getElementById("loginForm").addEventListener("submit", async event => {
   try {
     const result = await requestApi("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email: form.get("email"), password: form.get("password") })
+      body: JSON.stringify({
+        email: form.get("email"),
+        password: form.get("password"),
+        totpCode: form.get("totpCode")
+      })
     });
+    event.currentTarget.reset();
+    document.getElementById("totpField").hidden = true;
+    document.querySelector("#totpField input").disabled = true;
+    document.querySelector("#totpField input").required = false;
     showAuthError("");
     enterApp(result.user);
   } catch (error) {
+    if (error.requiresTotp) {
+      const field = document.getElementById("totpField");
+      field.hidden = false;
+      field.querySelector("input").disabled = false;
+      field.querySelector("input").required = true;
+      field.querySelector("input").focus();
+    }
     showAuthError(error.message);
   }
 });
@@ -296,6 +347,106 @@ document.getElementById("registerForm").addEventListener("submit", async event =
   }
 });
 
+document.getElementById("passwordResetRequestForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    const result = await requestApi("/api/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify({ email: form.get("email") })
+    });
+    showAuthError(result.message);
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+document.getElementById("passwordResetForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    const result = await requestApi("/api/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token: form.get("token"), password: form.get("password") })
+    });
+    event.currentTarget.reset();
+    window.history.replaceState(null, "", window.location.pathname);
+    showAuthMode("login");
+    showAuthError(result.message);
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+document.getElementById("totpLoginForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    const result = await requestApi("/api/auth/totp/google-confirm", {
+      method: "POST",
+      body: JSON.stringify({ code: form.get("code") })
+    });
+    event.currentTarget.reset();
+    window.history.replaceState(null, "", window.location.pathname);
+    enterApp(result.user);
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+document.getElementById("totpSetupForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    const result = await requestApi("/api/auth/totp/setup", {
+      method: "POST",
+      body: JSON.stringify({ password: form.get("password") })
+    });
+    event.currentTarget.reset();
+    event.currentTarget.hidden = true;
+    document.getElementById("totpSecret").textContent = result.secret;
+    document.getElementById("totpUri").textContent = result.otpauthUrl;
+    document.getElementById("totpEnrollment").hidden = false;
+    showSecurityMessage("Authenticator ilovasiga kalitni qo‘shing, keyin undan olingan kodni kiriting.");
+  } catch (error) {
+    showSecurityMessage(error.message);
+  }
+});
+
+document.getElementById("totpConfirmForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    const result = await requestApi("/api/auth/totp/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code: form.get("code") })
+    });
+    currentUser = result.user;
+    event.currentTarget.reset();
+    updateTotpSettings(currentUser);
+    showSecurityMessage("Ikki bosqichli tasdiqlash yoqildi.");
+  } catch (error) {
+    showSecurityMessage(error.message);
+  }
+});
+
+document.getElementById("totpDisableForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  try {
+    const result = await requestApi("/api/auth/totp/disable", {
+      method: "POST",
+      body: JSON.stringify({ password: form.get("password"), code: form.get("code") })
+    });
+    currentUser = result.user;
+    event.currentTarget.reset();
+    updateTotpSettings(currentUser);
+    showSecurityMessage("Ikki bosqichli tasdiqlash o‘chirildi.");
+  } catch (error) {
+    showSecurityMessage(error.message);
+  }
+});
+
 document.getElementById("logoutButton").addEventListener("click", async () => {
   try {
     await requestApi("/api/auth/logout", { method: "POST", body: "{}" });
@@ -309,9 +460,11 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
   document.getElementById("loginView").hidden = false;
   document.getElementById("logoutButton").hidden = true;
   document.getElementById("sessionName").textContent = "Tizimga kirish";
+  document.getElementById("totpSecret").textContent = "";
+  document.getElementById("totpUri").textContent = "";
 });
 
-document.querySelectorAll(".tab").forEach(tab => {
+document.querySelectorAll(".tabs .tab").forEach(tab => {
   tab.addEventListener("click", () => setView(tab.dataset.view));
 });
 
@@ -363,6 +516,14 @@ document.getElementById("bookingForm").addEventListener("submit", event => {
 });
 
 const authError = new URLSearchParams(window.location.search).get("authError");
+const resetToken = new URLSearchParams(window.location.search).get("resetToken");
+const totpLogin = new URLSearchParams(window.location.search).get("totpLogin");
+if (resetToken) {
+  document.querySelector('#passwordResetForm input[name="token"]').value = resetToken;
+  showAuthMode("reset");
+} else if (totpLogin === "1") {
+  showAuthMode("totpLogin");
+}
 if (authError) {
   showAuthError(authError);
   window.history.replaceState(null, "", window.location.pathname);
@@ -370,6 +531,6 @@ if (authError) {
 
 requestApi("/api/auth/me")
   .then(result => {
-    if (result.user) enterApp(result.user);
+    if (result.user && !resetToken && totpLogin !== "1") enterApp(result.user);
   })
   .catch(error => showAuthError(`Server bilan bog‘lanib bo‘lmadi: ${error.message}`));
