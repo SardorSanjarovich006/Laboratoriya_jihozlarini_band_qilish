@@ -10,8 +10,10 @@ const USERS_FILE = path.join(DATA_DIR, "users.json");
 const PORT = Number(process.env.PORT) || 3000;
 const BCRYPT_ROUNDS = 12;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const GOOGLE_FLOW_TTL_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
 const sessions = new Map();
+const googleFlows = new Map();
 const loginAttempts = new Map();
 const registrationAttempts = new Map();
 const pendingRegistrations = new Set();
@@ -40,6 +42,11 @@ function sessionCookie(token, maxAge = SESSION_TTL_MS / 1000) {
   return `lab_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
 }
 
+function googleFlowCookie(name, value, maxAge = GOOGLE_FLOW_TTL_MS / 1000) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `${name}=${value}; HttpOnly; SameSite=Lax; Path=/api/auth/google/callback; Max-Age=${maxAge}${secure}`;
+}
+
 function getSessionUser(request) {
   const token = getCookie(request, "lab_session");
   const session = sessions.get(token);
@@ -59,6 +66,201 @@ function createSession(response, user) {
   const token = crypto.randomBytes(32).toString("base64url");
   sessions.set(token, { userId: user.id, expiresAt: Date.now() + SESSION_TTL_MS });
   response.setHeader("Set-Cookie", sessionCookie(token));
+}
+
+function getGoogleOAuthConfig() {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI;
+  if (!clientId || !clientSecret || !redirectUri) {
+    throw new Error("Google OAuth sozlamalari to‘liq emas.");
+  }
+
+  let redirect;
+  try {
+    redirect = new URL(redirectUri);
+  } catch {
+    throw new Error("Google OAuth qaytish manzili noto‘g‘ri.");
+  }
+  const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname);
+  if ((redirect.protocol !== "https:" && !(redirect.protocol === "http:" && localHost)) ||
+      redirect.pathname !== "/api/auth/google/callback" || redirect.search || redirect.hash) {
+    throw new Error("Google OAuth qaytish manzili HTTPS va callback yo‘liga mos bo‘lishi kerak.");
+  }
+  return { clientId, clientSecret, redirectUri };
+}
+
+function googleOAuthClient(config) {
+  const { OAuth2Client } = require("google-auth-library");
+  return new OAuth2Client(config.clientId, config.clientSecret, config.redirectUri);
+}
+
+function clearGoogleFlowCookie(response, cookieName) {
+  response.setHeader("Set-Cookie", googleFlowCookie(cookieName, "", 0));
+}
+
+function redirectAuthError(response, message, cookieName) {
+  if (cookieName) clearGoogleFlowCookie(response, cookieName);
+  response.writeHead(303, {
+    Location: `/?authError=${encodeURIComponent(message)}`,
+    "Cache-Control": "no-store"
+  });
+  response.end();
+}
+
+async function authenticateGoogleIdentity(identity) {
+  const userBySubject = users.find(user => user.googleSubject === identity.sub);
+  if (userBySubject) return userBySubject;
+
+  const email = normalizeEmail(identity.email);
+  if (!validEmail(email)) throw new Error("Google hisobida yaroqli email manzili topilmadi.");
+  if (pendingRegistrations.has(email)) throw new Error("Bu email uchun boshqa ro‘yxatdan o‘tish jarayoni davom etmoqda.");
+
+  const existing = users.find(user => user.email === email);
+  if (existing) {
+    if (existing.role !== "student" || existing.googleSubject) {
+      throw new Error("Bu Google hisobi mavjud hisobga avtomatik bog‘lanmaydi.");
+    }
+    existing.googleSubject = identity.sub;
+    try {
+      await persistUsers();
+    } catch (error) {
+      delete existing.googleSubject;
+      throw error;
+    }
+    return existing;
+  }
+
+  pendingRegistrations.add(email);
+  try {
+    const user = {
+      id: crypto.randomUUID(),
+      name: (identity.name || email.split("@")[0]).trim().slice(0, 100),
+      email,
+      role: "student",
+      googleSubject: identity.sub
+    };
+    users.push(user);
+    try {
+      await persistUsers();
+    } catch (error) {
+      users = users.filter(item => item.id !== user.id);
+      throw error;
+    }
+    return user;
+  } finally {
+    pendingRegistrations.delete(email);
+  }
+}
+
+async function startGoogleAuth(response) {
+  let config;
+  try {
+    config = getGoogleOAuthConfig();
+  } catch {
+    redirectAuthError(response, "Google orqali kirish sozlanmagan. Server sozlamalarini tekshiring.");
+    return;
+  }
+  const now = Date.now();
+  for (const [state, flow] of googleFlows) {
+    if (flow.expiresAt <= now) googleFlows.delete(state);
+  }
+  if (googleFlows.size >= 1000) {
+    redirectAuthError(response, "Google orqali kirish vaqtincha band. Keyinroq urinib ko‘ring.");
+    return;
+  }
+
+  const state = crypto.randomBytes(32).toString("base64url");
+  const nonce = crypto.randomBytes(32).toString("base64url");
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const cookieName = `google_oauth_${state}`;
+  const cookieValue = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  googleFlows.set(state, {
+    nonce,
+    codeVerifier,
+    cookieName,
+    cookieValue,
+    expiresAt: now + GOOGLE_FLOW_TTL_MS
+  });
+
+  try {
+    const authorizationUrl = googleOAuthClient(config).generateAuthUrl({
+      response_type: "code",
+      scope: ["openid", "email", "profile"],
+      state,
+      nonce,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256"
+    });
+    response.writeHead(302, {
+      Location: authorizationUrl,
+      "Cache-Control": "no-store",
+      "Set-Cookie": googleFlowCookie(cookieName, cookieValue)
+    });
+    response.end();
+  } catch {
+    googleFlows.delete(state);
+    redirectAuthError(response, "Google orqali kirishni boshlash imkonsiz bo‘ldi.");
+  }
+}
+
+async function finishGoogleAuth(request, response, url) {
+  const state = url.searchParams.get("state") || "";
+  const cookieName = /^[A-Za-z0-9_-]{43}$/.test(state) ? `google_oauth_${state}` : "";
+  const flow = googleFlows.get(state);
+  const cookieValue = cookieName ? getCookie(request, cookieName) : "";
+  if (!flow || flow.expiresAt <= Date.now() || !cookieValue ||
+      !/^[A-Za-z0-9_-]{43}$/.test(cookieValue) ||
+      !crypto.timingSafeEqual(Buffer.from(cookieValue), Buffer.from(flow.cookieValue))) {
+    if (flow && flow.expiresAt <= Date.now()) googleFlows.delete(state);
+    redirectAuthError(response, "Google orqali kirish seansi yaroqsiz yoki muddati tugagan.", cookieName);
+    return;
+  }
+  googleFlows.delete(state);
+
+  const providerError = url.searchParams.get("error");
+  if (providerError) {
+    redirectAuthError(response, "Google orqali kirish bekor qilindi.", cookieName);
+    return;
+  }
+  const code = url.searchParams.get("code");
+  if (!code) {
+    redirectAuthError(response, "Google javobida avtorizatsiya kodi topilmadi.", cookieName);
+    return;
+  }
+
+  try {
+    const config = getGoogleOAuthConfig();
+    const client = googleOAuthClient(config);
+    const { tokens } = await client.getToken({ code, codeVerifier: flow.codeVerifier });
+    if (!tokens.id_token) throw new Error("Google ID token qaytarmadi.");
+    const ticket = await client.verifyIdToken({
+      idToken: tokens.id_token,
+      audience: config.clientId
+    });
+    const payload = ticket.getPayload();
+    if (!payload || payload.nonce !== flow.nonce || !payload.sub || !payload.email ||
+        payload.email_verified !== true) {
+      throw new Error("Google ID token tekshiruvi muvaffaqiyatsiz.");
+    }
+    const user = await authenticateGoogleIdentity(payload);
+    createSession(response, user);
+    response.setHeader("Set-Cookie", [
+      response.getHeader("Set-Cookie"),
+      googleFlowCookie(cookieName, "", 0)
+    ]);
+    response.writeHead(303, { Location: "/", "Cache-Control": "no-store" });
+    response.end();
+  } catch (error) {
+    redirectAuthError(
+      response,
+      error.message === "Bu Google hisobi mavjud hisobga avtomatik bog‘lanmaydi."
+        ? error.message
+        : "Google orqali kirish bajarilmadi. Qayta urinib ko‘ring.",
+      cookieName
+    );
+  }
 }
 
 async function readJson(request) {
@@ -181,8 +383,19 @@ async function provisionStaffFromEnvironment() {
 }
 
 async function handleApi(request, response, url) {
-  if (!validateSameOrigin(request)) {
+  const googleCallback = url.pathname === "/api/auth/google/callback" && request.method === "GET";
+  if (!googleCallback && !validateSameOrigin(request)) {
     sendJson(response, 403, { error: "So‘rov manbasi ruxsat etilmagan." });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/auth/google/start") {
+    await startGoogleAuth(response);
+    return;
+  }
+
+  if (googleCallback) {
+    await finishGoogleAuth(request, response, url);
     return;
   }
 
@@ -253,7 +466,7 @@ async function handleApi(request, response, url) {
     }
     const user = users.find(item => item.email === email);
     const password = typeof body.password === "string" ? body.password : "";
-    const matches = await bcrypt.compare(password, user ? user.passwordHash : dummyPasswordHash);
+    const matches = await bcrypt.compare(password, user && user.passwordHash ? user.passwordHash : dummyPasswordHash);
     if (!user || !matches) {
       recordFailedLogin(request);
       sendJson(response, 401, { error: "Email yoki parol noto‘g‘ri." });

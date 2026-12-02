@@ -64,6 +64,20 @@ main { width: min(1100px, 90%); margin: 32px auto; }
 .login-card { width: min(430px, 100%); margin: 10vh auto; padding: 32px; }
 .auth-switch { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
 .auth-switch .tab { flex: 1; }
+.oauth-divider { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: var(--muted); }
+.oauth-divider::before, .oauth-divider::after { content: ""; height: 1px; flex: 1; background: var(--line); }
+.google-button {
+  display: block;
+  padding: 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+  background: white;
+}
+.google-button:hover { background: #f7f9fa; }
 .auth-message { min-height: 20px; margin: 12px 0 0; color: var(--danger); }
 label { display: grid; gap: 7px; margin: 18px 0; color: var(--muted); font-weight: 700; }
 input, select {

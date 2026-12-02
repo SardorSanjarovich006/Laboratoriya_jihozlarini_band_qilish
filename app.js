@@ -362,6 +362,12 @@ document.getElementById("bookingForm").addEventListener("submit", event => {
   showToast("Laborant tasdig‘i uchun so‘rov yuborildi.");
 });
 
+const authError = new URLSearchParams(window.location.search).get("authError");
+if (authError) {
+  showAuthError(authError);
+  window.history.replaceState(null, "", window.location.pathname);
+}
+
 requestApi("/api/auth/me")
   .then(result => {
     if (result.user) enterApp(result.user);
