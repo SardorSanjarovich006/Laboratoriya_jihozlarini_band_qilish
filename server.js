@@ -6,10 +6,11 @@ const bcrypt = require("bcryptjs");
 const nodemailer = require("nodemailer");
 
 const ROOT = __dirname;
-const DATA_DIR = path.join(ROOT, "data");
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, "data");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
 const BOOKINGS_FILE = path.join(DATA_DIR, "bookings.json");
-const PORT = Number(process.env.PORT) || 3000;
+const AUDIT_FILE = path.join(DATA_DIR, "audit.jsonl");
+const PORT = process.env.PORT === "0" ? 0 : Number(process.env.PORT) || 3000;
 const BCRYPT_ROUNDS = 12;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const GOOGLE_FLOW_TTL_MS = 10 * 60 * 1000;
@@ -53,6 +54,7 @@ let bookings = [];
 let dummyPasswordHash;
 let persistQueue = Promise.resolve();
 let bookingsPersistQueue = Promise.resolve();
+let auditPersistQueue = Promise.resolve();
 
 function sendJson(response, status, value, headers = {}) {
   response.writeHead(status, {
@@ -62,6 +64,35 @@ function sendJson(response, status, value, headers = {}) {
     ...headers
   });
   response.end(JSON.stringify(value));
+}
+
+function recordAuditEvent({ action, outcome, actor, targetId, resource, method, reason, decision }) {
+  const record = {
+    timestamp: new Date().toISOString(),
+    action,
+    outcome
+  };
+  if (actor) {
+    record.actorId = actor.id;
+    record.actorRole = actor.role;
+  }
+  if (targetId) record.targetId = targetId;
+  if (resource) record.resource = resource;
+  if (method) record.method = method;
+  if (reason) record.reason = reason;
+  if (decision) record.decision = decision;
+
+  const operation = auditPersistQueue.then(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.appendFile(AUDIT_FILE, `${JSON.stringify(record)}\n`, {
+      encoding: "utf8",
+      mode: 0o600
+    });
+  });
+  auditPersistQueue = operation.catch(error => {
+    console.error("Audit log write failed:", error.message);
+  });
+  return operation;
 }
 
 function getCookie(request, name) {
@@ -106,14 +137,29 @@ function hasPermission(user, permission) {
   return Boolean(permissions && permissions.has(permission));
 }
 
-function authorize(request, response, requiredPermissions) {
+async function authorize(request, response, requiredPermissions) {
   const user = getSessionUser(request, response);
   if (!user) {
+    await recordAuditEvent({
+      action: "authorization.denied",
+      outcome: "denied",
+      reason: "unauthenticated",
+      resource: new URL(request.url, "http://localhost").pathname,
+      method: request.method
+    });
     sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
     return null;
   }
   const permissions = Array.isArray(requiredPermissions) ? requiredPermissions : [requiredPermissions];
   if (!permissions.some(permission => hasPermission(user, permission))) {
+    await recordAuditEvent({
+      action: "authorization.denied",
+      outcome: "denied",
+      actor: user,
+      reason: "forbidden",
+      resource: new URL(request.url, "http://localhost").pathname,
+      method: request.method
+    });
     sendJson(response, 403, { error: "Bu amalni bajarish uchun ruxsatingiz yo‘q." });
     return null;
   }
@@ -274,6 +320,13 @@ async function startGoogleAuth(response) {
   try {
     config = getGoogleOAuthConfig();
   } catch {
+    await recordAuditEvent({
+      action: "auth.google_login",
+      outcome: "blocked",
+      reason: "oauth_unconfigured",
+      resource: "/api/auth/google/start",
+      method: "GET"
+    });
     redirectAuthError(response, "Google orqali kirish sozlanmagan. Server sozlamalarini tekshiring.");
     return;
   }
@@ -330,6 +383,13 @@ async function finishGoogleAuth(request, response, url) {
       !/^[A-Za-z0-9_-]{43}$/.test(cookieValue) ||
       !crypto.timingSafeEqual(Buffer.from(cookieValue), Buffer.from(flow.cookieValue))) {
     if (flow && flow.expiresAt <= Date.now()) googleFlows.delete(state);
+    await recordAuditEvent({
+      action: "auth.google_login",
+      outcome: "denied",
+      reason: "invalid_oauth_state",
+      resource: "/api/auth/google/callback",
+      method: "GET"
+    });
     redirectAuthError(response, "Google orqali kirish seansi yaroqsiz yoki muddati tugagan.", cookieName);
     return;
   }
@@ -337,15 +397,30 @@ async function finishGoogleAuth(request, response, url) {
 
   const providerError = url.searchParams.get("error");
   if (providerError) {
+    await recordAuditEvent({
+      action: "auth.google_login",
+      outcome: "denied",
+      reason: "provider_cancelled",
+      resource: "/api/auth/google/callback",
+      method: "GET"
+    });
     redirectAuthError(response, "Google orqali kirish bekor qilindi.", cookieName);
     return;
   }
   const code = url.searchParams.get("code");
   if (!code) {
+    await recordAuditEvent({
+      action: "auth.google_login",
+      outcome: "denied",
+      reason: "missing_authorization_code",
+      resource: "/api/auth/google/callback",
+      method: "GET"
+    });
     redirectAuthError(response, "Google javobida avtorizatsiya kodi topilmadi.", cookieName);
     return;
   }
 
+  let actor;
   try {
     const config = getGoogleOAuthConfig();
     const client = googleOAuthClient(config);
@@ -361,6 +436,7 @@ async function finishGoogleAuth(request, response, url) {
       throw new Error("Google ID token tekshiruvi muvaffaqiyatsiz.");
     }
     const user = await authenticateGoogleIdentity(payload);
+    actor = user;
     if (user.totpSecretEncrypted) {
       const now = Date.now();
       for (const [hash, challenge] of pendingTotpLogins) {
@@ -373,6 +449,12 @@ async function finishGoogleAuth(request, response, url) {
       const challengeToken = crypto.randomBytes(32).toString("base64url");
       const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
       pendingTotpLogins.set(challengeHash, { userId: user.id, expiresAt: now + 5 * 60 * 1000 });
+      await recordAuditEvent({
+        action: "auth.google_login",
+        outcome: "challenged",
+        actor: user,
+        reason: "totp_required"
+      });
       response.writeHead(303, {
         Location: "/?totpLogin=1",
         "Cache-Control": "no-store",
@@ -384,6 +466,7 @@ async function finishGoogleAuth(request, response, url) {
       response.end();
       return;
     }
+    await recordAuditEvent({ action: "auth.google_login", outcome: "success", actor: user });
     createSession(request, response, user);
     response.setHeader("Set-Cookie", [
       response.getHeader("Set-Cookie"),
@@ -392,6 +475,14 @@ async function finishGoogleAuth(request, response, url) {
     response.writeHead(303, { Location: "/", "Cache-Control": "no-store" });
     response.end();
   } catch (error) {
+    await recordAuditEvent({
+      action: "auth.google_login",
+      outcome: "denied",
+      actor,
+      reason: "google_auth_failed",
+      resource: "/api/auth/google/callback",
+      method: "GET"
+    });
     redirectAuthError(
       response,
       error.message === "Bu Google hisobi mavjud hisobga avtomatik bog‘lanmaydi."
@@ -690,7 +781,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/bookings") {
-    const user = authorize(request, response, ["bookings:read:own", "bookings:read:all"]);
+    const user = await authorize(request, response, ["bookings:read:own", "bookings:read:all"]);
     if (!user) return;
     const result = hasPermission(user, "bookings:read:all")
       ? bookings
@@ -700,7 +791,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/bookings") {
-    const user = authorize(request, response, "bookings:create");
+    const user = await authorize(request, response, "bookings:create");
     if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -721,6 +812,13 @@ async function handleApi(request, response, url) {
       return;
     }
     if (!isCertificateValid(user)) {
+      await recordAuditEvent({
+        action: "booking.create",
+        outcome: "denied",
+        actor: user,
+        reason: "active_certificate_required",
+        resource: "variant21.abac"
+      });
       sendJson(response, 403, { error: "Faol xavfsizlik sertifikati talab qilinadi." });
       return;
     }
@@ -745,19 +843,26 @@ async function handleApi(request, response, url) {
       bookings = bookings.filter(item => item.id !== booking.id);
       throw error;
     }
+    await recordAuditEvent({
+      action: "booking.create",
+      outcome: "success",
+      actor: user,
+      targetId: booking.id,
+      resource: equipment.id
+    });
     sendJson(response, 201, { booking });
     return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/certificates/me") {
-    const user = authorize(request, response, "certificate:read:own");
+    const user = await authorize(request, response, "certificate:read:own");
     if (!user) return;
     sendJson(response, 200, { certificate: publicCertificate(user.certificate) });
     return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/students") {
-    const user = authorize(request, response, "certificate:read:all");
+    const user = await authorize(request, response, "certificate:read:all");
     if (!user) return;
     const students = users
       .filter(item => item.role === "student")
@@ -773,7 +878,7 @@ async function handleApi(request, response, url) {
 
   const certificateMatch = url.pathname.match(/^\/api\/students\/([^/]+)\/instruction-certificate$/);
   if (request.method === "POST" && certificateMatch) {
-    const user = authorize(request, response, "certificate:issue");
+    const user = await authorize(request, response, "certificate:issue");
     if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body) || body.completed !== true) {
@@ -803,12 +908,18 @@ async function handleApi(request, response, url) {
       else delete student.certificate;
       throw error;
     }
+    await recordAuditEvent({
+      action: "certificate.issue",
+      outcome: "success",
+      actor: user,
+      targetId: student.id
+    });
     sendJson(response, 200, { certificate: publicCertificate(certificate) });
     return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/reports/bookings") {
-    const user = authorize(request, response, "reports:read");
+    const user = await authorize(request, response, "reports:read");
     if (!user) return;
     const counts = {
       total: bookings.length,
@@ -832,7 +943,7 @@ async function handleApi(request, response, url) {
 
   const bookingMatch = url.pathname.match(/^\/api\/bookings\/([^/]+)$/);
   if (bookingMatch && request.method === "PATCH") {
-    const user = authorize(request, response, "bookings:decide");
+    const user = await authorize(request, response, "bookings:decide");
     if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -857,16 +968,30 @@ async function handleApi(request, response, url) {
       booking.status = previousStatus;
       throw error;
     }
+    await recordAuditEvent({
+      action: "booking.decide",
+      outcome: "success",
+      actor: user,
+      targetId: booking.id,
+      decision: booking.status
+    });
     sendJson(response, 200, { booking });
     return;
   }
 
   if (bookingMatch && request.method === "DELETE") {
-    const user = authorize(request, response, "bookings:cancel:own");
+    const user = await authorize(request, response, "bookings:cancel:own");
     if (!user) return;
     const bookingIndex = bookings.findIndex(item => item.id === bookingMatch[1]);
     const booking = bookingIndex >= 0 ? bookings[bookingIndex] : null;
     if (!booking || !canAccessBooking(user, booking)) {
+      await recordAuditEvent({
+        action: "booking.cancel",
+        outcome: "denied",
+        actor: user,
+        targetId: bookingMatch[1],
+        reason: "not_found_or_not_owner"
+      });
       sendJson(response, 404, { error: "Bandlash topilmadi." });
       return;
     }
@@ -881,6 +1006,12 @@ async function handleApi(request, response, url) {
       bookings.splice(bookingIndex, 0, booking);
       throw error;
     }
+    await recordAuditEvent({
+      action: "booking.cancel",
+      outcome: "success",
+      actor: user,
+      targetId: booking.id
+    });
     sendJson(response, 200, { success: true });
     return;
   }
@@ -893,6 +1024,13 @@ async function handleApi(request, response, url) {
     const challenge = pendingTotpLogins.get(challengeHash);
     if (!challenge || challenge.expiresAt <= Date.now()) {
       pendingTotpLogins.delete(challengeHash);
+      await recordAuditEvent({
+        action: "auth.totp_login",
+        outcome: "denied",
+        reason: "invalid_challenge",
+        resource: "/api/auth/totp/google-confirm",
+        method: request.method
+      });
       sendJson(response, 401, { error: "Kirish tasdiqlash seansi yaroqsiz yoki muddati tugagan." }, {
         "Set-Cookie": totpChallengeCookie("", 0)
       });
@@ -926,6 +1064,14 @@ async function handleApi(request, response, url) {
     const verifiedStep = getVerifiedTotpStep(secret, body.code);
     if (verifiedStep === null || (typeof user.totpLastUsedStep === "number" && verifiedStep <= user.totpLastUsedStep)) {
       recordAttempt(googleTotpAttempts, challenge.userId, 5, 15 * 60 * 1000);
+      await recordAuditEvent({
+        action: "auth.totp_login",
+        outcome: "denied",
+        actor: user,
+        reason: "invalid_code",
+        resource: "/api/auth/totp/google-confirm",
+        method: request.method
+      });
       sendJson(response, 401, { error: "Tasdiqlash kodi noto‘g‘ri." });
       return;
     }
@@ -939,6 +1085,7 @@ async function handleApi(request, response, url) {
     }
     pendingTotpLogins.delete(challengeHash);
     googleTotpAttempts.delete(challenge.userId);
+    await recordAuditEvent({ action: "auth.totp_login", outcome: "success", actor: user });
     createSession(request, response, user);
     response.setHeader("Set-Cookie", [
       response.getHeader("Set-Cookie"),
@@ -1059,7 +1206,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/setup") {
-    const user = authorize(request, response, "account:totp:manage");
+    const user = await authorize(request, response, "account:totp:manage");
     if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -1095,7 +1242,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/confirm") {
-    const user = authorize(request, response, "account:totp:manage");
+    const user = await authorize(request, response, "account:totp:manage");
     if (!user) return;
     const body = await readJson(request);
     const pending = pendingTotpSetups.get(user.id);
@@ -1135,12 +1282,13 @@ async function handleApi(request, response, url) {
     }
     pendingTotpSetups.delete(user.id);
     totpAttempts.delete(user.id);
+    await recordAuditEvent({ action: "auth.totp_enable", outcome: "success", actor: user });
     sendJson(response, 200, { user: publicUser(user) });
     return;
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/disable") {
-    const user = authorize(request, response, "account:totp:manage");
+    const user = await authorize(request, response, "account:totp:manage");
     if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body) || !user.totpSecretEncrypted) {
@@ -1181,6 +1329,7 @@ async function handleApi(request, response, url) {
       throw error;
     }
     totpAttempts.delete(user.id);
+    await recordAuditEvent({ action: "auth.totp_disable", outcome: "success", actor: user });
     sendJson(response, 200, { user: publicUser(user) });
     return;
   }
@@ -1225,6 +1374,12 @@ async function handleApi(request, response, url) {
         users = users.filter(item => item.id !== user.id);
         throw error;
       }
+      await recordAuditEvent({
+        action: "auth.register",
+        outcome: "success",
+        actor: user,
+        targetId: user.id
+      });
       createSession(request, response, user);
       sendJson(response, 201, { user: publicUser(user) });
     } finally {
@@ -1241,6 +1396,13 @@ async function handleApi(request, response, url) {
     }
     const email = normalizeEmail(body.email);
     if (isRateLimited(request, email)) {
+      await recordAuditEvent({
+        action: "auth.login",
+        outcome: "blocked",
+        reason: "rate_limited",
+        resource: "/api/auth/login",
+        method: request.method
+      });
       sendJson(response, 429, { error: "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring." });
       return;
     }
@@ -1249,12 +1411,28 @@ async function handleApi(request, response, url) {
     const matches = await bcrypt.compare(password, user && user.passwordHash ? user.passwordHash : dummyPasswordHash);
     if (!user || !matches) {
       recordFailedLogin(request, email);
+      await recordAuditEvent({
+        action: "auth.login",
+        outcome: "denied",
+        actor: user,
+        reason: "invalid_credentials",
+        resource: "/api/auth/login",
+        method: request.method
+      });
       sendJson(response, 401, { error: "Email yoki parol noto‘g‘ri." });
       return;
     }
 
     if (user.totpSecretEncrypted) {
       if (typeof body.totpCode !== "string" || !body.totpCode) {
+        await recordAuditEvent({
+          action: "auth.login",
+          outcome: "challenged",
+          actor: user,
+          reason: "totp_required",
+          resource: "/api/auth/login",
+          method: request.method
+        });
         sendJson(response, 401, { error: "Ikki bosqichli tasdiqlash kodi kerak.", requiresTotp: true });
         return;
       }
@@ -1274,6 +1452,14 @@ async function handleApi(request, response, url) {
       if (verifiedStep === null ||
           (typeof user.totpLastUsedStep === "number" && verifiedStep <= user.totpLastUsedStep)) {
         recordFailedLogin(request, email);
+        await recordAuditEvent({
+          action: "auth.login",
+          outcome: "denied",
+          actor: user,
+          reason: "invalid_totp",
+          resource: "/api/auth/login",
+          method: request.method
+        });
         sendJson(response, 401, { error: "Email, parol yoki tasdiqlash kodi noto‘g‘ri." });
         return;
       }
@@ -1288,12 +1474,15 @@ async function handleApi(request, response, url) {
     }
     loginAttempts.delete(getAttemptBucket(request));
     accountLoginAttempts.delete(getAccountAttemptKey(email));
+    await recordAuditEvent({ action: "auth.login", outcome: "success", actor: user });
     createSession(request, response, user);
     sendJson(response, 200, { user: publicUser(user) });
     return;
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/logout") {
+    const user = getSessionUser(request, response);
+    if (user) await recordAuditEvent({ action: "auth.logout", outcome: "success", actor: user });
     sessions.delete(getCookie(request, "lab_session"));
     sendJson(response, 200, { success: true }, {
       "Set-Cookie": sessionCookie("", 0)
@@ -1365,7 +1554,11 @@ async function start() {
       else response.destroy();
     });
   });
-  server.listen(PORT, () => console.log(`Laboratory booking app running at http://localhost:${PORT}`));
+  server.listen(PORT, () => {
+    const address = server.address();
+    const port = address && typeof address === "object" ? address.port : PORT;
+    console.log(`Laboratory booking app running at http://localhost:${port}`);
+  });
 }
 
 start().catch(error => {

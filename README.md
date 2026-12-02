@@ -48,6 +48,7 @@ Sessiya cookie’si `HttpOnly`, `SameSite=Lax`, `Path=/` va 12 soatlik `Max-Age`
 ## Hisob xavfsizligi
 
 - Noto‘g‘ri kirish urinishlari IP manzil bo‘yicha 10 ta, email hisobi bo‘yicha 5 ta urinishdan keyin 15 daqiqaga cheklanadi.
+- Kirish urinishlari, ruxsat rad etishlari, sertifikat berish va bandlash amallari `data/audit.jsonl` fayliga vaqt belgisi, actor ID/roli va natija bilan yoziladi. Parol, token va so‘rov tanasi audit jurnaliga yozilmaydi; fayl Git tomonidan e’tiborsiz qoldiriladi.
 - Foydalanuvchi tizimdagi **Xavfsizlik** bo‘limidan TOTP ikki bosqichli tasdiqlashni yoqishi mumkin. Sozlash uchun joriy parol va authenticator ilovasi kerak; TOTP kaliti foydalanuvchi faylida AES-256-GCM bilan shifrlanadi. TOTP yoqilgan bo‘lsa, u Google orqali kirishda ham talab qilinadi.
 - TOTP ishlatadigan hisoblar uchun doimiy, maxfiy 32-baytli `TOTP_ENCRYPTION_KEY` yarating va saqlang. Bir martalik PowerShell key yaratish:
 
@@ -74,6 +75,10 @@ SMTP_FROM="Laboratoriya tizimi <no-reply@example.com>"
 Mahalliy sinovda `APP_BASE_URL=http://localhost:3000` ishlatish mumkin. SMTP o‘rnatilmasa, tiklash so‘rovi bajarilmaydi va server xatolikni qayd etadi. SMTP maxfiy qiymatlarini repozitoriyga qo‘shmang.
 
 Foydalanuvchilar `data/users.json`, bandlashlar esa `data/bookings.json` faylida server tomonidan saqlanadi. Sertifikat hisob egasining serverdagi foydalanuvchi yozuviga bog‘langan. Brauzer `localStorage`-i ruxsat yoki bandlash holatining manbai hisoblanmaydi.
+
+## Xavfsizlik testlari
+
+`npm test` T1–T12 integratsion tekshiruvlarini ishga tushiradi. Testlar vaqtinchalik ma’lumotlar katalogidan foydalanadi va ishlab turgan `data` fayllarini o‘zgartirmaydi. T12 soxta rol, talaba IDsi va sertifikat maydonlarini yuborib, Variant 21 ABAC bandlash qoidasini chetlab o‘tishga urinadi; server buni rad etishi va audit jurnaliga yozishi kerak.
 
 ## ABAC qoidasi
 

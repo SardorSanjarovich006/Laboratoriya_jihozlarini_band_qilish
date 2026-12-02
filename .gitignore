@@ -3,3 +3,4 @@ data/users.json
 data/users.json.*.tmp
 data/bookings.json
 data/bookings.json.*.tmp
+data/audit.jsonl
