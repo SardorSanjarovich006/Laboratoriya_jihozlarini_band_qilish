@@ -41,7 +41,7 @@ GOOGLE_REDIRECT_URI=https://example.com/api/auth/google/callback
 
 Google OAuth oqimi Authorization Code + PKCE (S256), bir martalik `state` va `nonce` ishlatadi. Server ID token imzosi, audience, issuer va amal qilish muddatini Google kutubxonasi bilan, `nonce` hamda tasdiqlangan email’ni esa alohida tekshiradi. Google’dan ilk bor kirgan foydalanuvchiga Talaba roli beriladi. Mavjud Talaba hisobiga faqat tasdiqlangan Google email’i orqali bog‘lanadi; xodim hisoblari avtomatik bog‘lanmaydi. OAuth holati va login cookie’lari server xotirasida saqlanadi, shu sababli ko‘p nusxali deploy uchun umumiy saqlash qatlamini sozlash kerak.
 
-Kirish holati 12 soatlik, `HttpOnly` va `SameSite=Lax` cookie bilan saqlanadi. Ishlab chiqarish muhitida `NODE_ENV=production` sozlang va HTTPS reverse proxy ortida ishlating.
+Sessiya cookie’si `HttpOnly`, `SameSite=Lax`, `Path=/` va 12 soatlik `Max-Age`/`Expires` bilan beriladi; server ham sessiyani shu muddatda tugatadi. Muvaffaqiyatli kirish yangi tasodifiy sessiya ID’sini beradi va shu brauzerdagi oldingi ID’ni bekor qiladi. Chiqishda server sessiyani bekor qiladi va cookie’ni darhol o‘chiradi. `Secure` atributi `NODE_ENV=production` bo‘lganda qo‘shiladi; ishlab chiqarishda HTTPS reverse proxy ortida ishlating. Mahalliy HTTP sinovida `Secure` ataylab qo‘yilmaydi.
 
 ## Hisob xavfsizligi
 

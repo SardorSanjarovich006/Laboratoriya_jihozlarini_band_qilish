@@ -47,7 +47,8 @@ function getCookie(request, name) {
 
 function sessionCookie(token, maxAge = SESSION_TTL_MS / 1000) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  return `lab_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
+  const expires = new Date(Date.now() + Math.max(0, maxAge) * 1000).toUTCString();
+  return `lab_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}; Expires=${expires}${secure}`;
 }
 
 function googleFlowCookie(name, value, maxAge = GOOGLE_FLOW_TTL_MS / 1000) {
@@ -60,12 +61,16 @@ function totpChallengeCookie(value, maxAge = 5 * 60) {
   return `lab_totp_challenge=${value}; HttpOnly; SameSite=Lax; Path=/api/auth/totp/google-confirm; Max-Age=${maxAge}${secure}`;
 }
 
-function getSessionUser(request) {
+function getSessionUser(request, response) {
   const token = getCookie(request, "lab_session");
   const session = sessions.get(token);
-  if (!session) return null;
+  if (!session) {
+    if (token) response.setHeader("Set-Cookie", sessionCookie("", 0));
+    return null;
+  }
   if (session.expiresAt <= Date.now()) {
     sessions.delete(token);
+    response.setHeader("Set-Cookie", sessionCookie("", 0));
     return null;
   }
   return users.find(user => user.id === session.userId) || null;
@@ -81,10 +86,18 @@ function publicUser(user) {
   };
 }
 
-function createSession(response, user) {
+function createSession(request, response, user) {
+  const previousToken = getCookie(request, "lab_session");
+  if (previousToken) sessions.delete(previousToken);
+
+  const now = Date.now();
+  for (const [token, session] of sessions) {
+    if (session.expiresAt <= now) sessions.delete(token);
+  }
   const token = crypto.randomBytes(32).toString("base64url");
-  sessions.set(token, { userId: user.id, expiresAt: Date.now() + SESSION_TTL_MS });
-  response.setHeader("Set-Cookie", sessionCookie(token));
+  const expiresAt = now + SESSION_TTL_MS;
+  sessions.set(token, { userId: user.id, expiresAt });
+  response.setHeader("Set-Cookie", sessionCookie(token, Math.ceil((expiresAt - Date.now()) / 1000)));
 }
 
 function getGoogleOAuthConfig() {
@@ -287,7 +300,7 @@ async function finishGoogleAuth(request, response, url) {
       response.end();
       return;
     }
-    createSession(response, user);
+    createSession(request, response, user);
     response.setHeader("Set-Cookie", [
       response.getHeader("Set-Cookie"),
       googleFlowCookie(cookieName, "", 0)
@@ -575,7 +588,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
-    const user = getSessionUser(request);
+    const user = getSessionUser(request, response);
     sendJson(response, 200, { user: user ? publicUser(user) : null });
     return;
   }
@@ -634,7 +647,7 @@ async function handleApi(request, response, url) {
     }
     pendingTotpLogins.delete(challengeHash);
     googleTotpAttempts.delete(challenge.userId);
-    createSession(response, user);
+    createSession(request, response, user);
     response.setHeader("Set-Cookie", [
       response.getHeader("Set-Cookie"),
       totpChallengeCookie("", 0)
@@ -754,7 +767,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/setup") {
-    const user = getSessionUser(request);
+    const user = getSessionUser(request, response);
     if (!user) {
       sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
       return;
@@ -793,7 +806,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/confirm") {
-    const user = getSessionUser(request);
+    const user = getSessionUser(request, response);
     if (!user) {
       sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
       return;
@@ -841,7 +854,7 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/disable") {
-    const user = getSessionUser(request);
+    const user = getSessionUser(request, response);
     if (!user) {
       sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
       return;
@@ -929,7 +942,7 @@ async function handleApi(request, response, url) {
         users = users.filter(item => item.id !== user.id);
         throw error;
       }
-      createSession(response, user);
+      createSession(request, response, user);
       sendJson(response, 201, { user: publicUser(user) });
     } finally {
       pendingRegistrations.delete(email);
@@ -992,7 +1005,7 @@ async function handleApi(request, response, url) {
     }
     loginAttempts.delete(getAttemptBucket(request));
     accountLoginAttempts.delete(getAccountAttemptKey(email));
-    createSession(response, user);
+    createSession(request, response, user);
     sendJson(response, 200, { user: publicUser(user) });
     return;
   }
