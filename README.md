@@ -71,7 +71,7 @@ SMTP_FROM="Laboratoriya tizimi <no-reply@example.com>"
 
 Mahalliy sinovda `APP_BASE_URL=http://localhost:3000` ishlatish mumkin. SMTP o‘rnatilmasa, tiklash so‘rovi bajarilmaydi va server xatolikni qayd etadi. SMTP maxfiy qiymatlarini repozitoriyga qo‘shmang.
 
-Bandlashlar va sertifikatlar avvalgi demo kabi brauzer `localStorage`-da saqlanadi; autentifikatsiya server tomonida, lekin ma’lumotlarni bir nechta foydalanuvchi o‘rtasida xavfsiz ulashish uchun ularni ham server API va ma’lumotlar bazasiga ko‘chirish kerak.
+Foydalanuvchilar `data/users.json`, bandlashlar esa `data/bookings.json` faylida server tomonidan saqlanadi. Sertifikat hisob egasining serverdagi foydalanuvchi yozuviga bog‘langan. Brauzer `localStorage`-i ruxsat yoki bandlash holatining manbai hisoblanmaydi.
 
 ## ABAC qoidasi
 
@@ -81,10 +81,19 @@ Talaba jihozni band qila olishi uchun uning hisob identifikatoriga biriktirilgan
 - `completed = true`;
 - amal qilish muddati bugungi sanadan keyin bo‘lishi kerak.
 
-Sertifikat muddati tugaganda ruxsat avtomatik o‘chadi. Talaba sertifikat bo‘limida sertifikatni yangilashi mumkin.
+Sertifikat muddati tugaganda ruxsat avtomatik o‘chadi. Talaba sertifikat bo‘limida faqat o‘z sertifikatini yangilashi mumkin.
 
 ## Rollarga ko‘ra imkoniyatlar
 
-- **Talaba:** mavjud jihozlarni ko‘rish, bandlash so‘rovini yuborish va o‘z so‘rovlarini bekor qilish.
-- **Laborant:** barcha so‘rovlarni ko‘rish, kutilayotgan so‘rovlarni tasdiqlash yoki rad etish.
-- **Kafedra mudiri:** barcha bandlashlarni ko‘rish va umumiy statistik hisobotni yuritish.
+| Endpoint | Talaba | Laborant | Kafedra mudiri |
+|---|---|---|---|
+| `GET /api/bookings` | Faqat o‘ziniki | Barchasi | Barchasi |
+| `POST /api/bookings` | Yaratish (faol sertifikat bilan) | — | — |
+| `PATCH /api/bookings/{id}` | — | Kutilayotganini tasdiqlash/rad etish | — |
+| `DELETE /api/bookings/{id}` | Faqat o‘ziniki, rad etilmagan | — | — |
+| `GET /api/certificates/me` | Faqat o‘ziniki | — | — |
+| `POST /api/certificates/me/renew` | Faqat o‘ziniki | — | — |
+| `GET /api/reports/bookings` | — | — | Ruxsat |
+| `POST /api/auth/totp/*` | O‘z hisobi | O‘z hisobi | O‘z hisobi |
+
+Bu qoidalar serverdagi ruxsatlar matritsasida qo‘llanadi; UI’dagi yashirishlar faqat qulaylik uchun. Bandlash yaratishda egasi sessiyadan olinadi, jihoz/sana/vaqt, faol sertifikat va to‘qnashuv serverda tekshiriladi. Bandlashni o‘chirishda server egasini tekshiradi; boshqa foydalanuvchining bandlash ID’si bilan murojaat qilish `404` qaytaradi. Himoyalangan endpointlarda sessiya va rol tekshiriladi; ommaviy login/ro‘yxatdan o‘tish/tiklash endpointlari o‘zlarining credential yoki token tekshiruvlaridan foydalanadi.

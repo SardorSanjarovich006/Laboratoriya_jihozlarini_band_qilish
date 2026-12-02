@@ -8,6 +8,7 @@ const nodemailer = require("nodemailer");
 const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
+const BOOKINGS_FILE = path.join(DATA_DIR, "bookings.json");
 const PORT = Number(process.env.PORT) || 3000;
 const BCRYPT_ROUNDS = 12;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -25,9 +26,28 @@ const passwordResetTokens = new Map();
 const pendingTotpSetups = new Map();
 const pendingTotpLogins = new Map();
 const pendingRegistrations = new Set();
+const ROLE_PERMISSIONS = {
+  student: new Set([
+    "account:totp:manage",
+    "bookings:read:own",
+    "bookings:create",
+    "bookings:cancel:own",
+    "certificate:read:own",
+    "certificate:renew:own"
+  ]),
+  lab: new Set(["account:totp:manage", "bookings:read:all", "bookings:decide"]),
+  chair: new Set(["account:totp:manage", "bookings:read:all", "reports:read"])
+};
+const EQUIPMENT = [
+  { id: "oscilloscope", name: "Osiloskop Rigol DS1054Z", room: "Axborot texnologiyalari lab. 204", status: "available" },
+  { id: "3d-printer", name: "3D-printer Ultimaker 3", room: "Sanoat texnologiyalari lab. 112", status: "available" },
+  { id: "microscope", name: "Elektron mikroskop Lab-500", room: "Biologiya lab. 305", status: "active" }
+];
 let users = [];
+let bookings = [];
 let dummyPasswordHash;
 let persistQueue = Promise.resolve();
+let bookingsPersistQueue = Promise.resolve();
 
 function sendJson(response, status, value, headers = {}) {
   response.writeHead(status, {
@@ -74,6 +94,56 @@ function getSessionUser(request, response) {
     return null;
   }
   return users.find(user => user.id === session.userId) || null;
+}
+
+function hasPermission(user, permission) {
+  const permissions = ROLE_PERMISSIONS[user.role];
+  return Boolean(permissions && permissions.has(permission));
+}
+
+function authorize(request, response, requiredPermissions) {
+  const user = getSessionUser(request, response);
+  if (!user) {
+    sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
+    return null;
+  }
+  const permissions = Array.isArray(requiredPermissions) ? requiredPermissions : [requiredPermissions];
+  if (!permissions.some(permission => hasPermission(user, permission))) {
+    sendJson(response, 403, { error: "Bu amalni bajarish uchun ruxsatingiz yo‘q." });
+    return null;
+  }
+  return user;
+}
+
+function canAccessBooking(user, booking) {
+  return hasPermission(user, "bookings:read:all") ||
+    (hasPermission(user, "bookings:read:own") && booking.studentId === user.id);
+}
+
+function isValidISODate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function serverTodayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function isCertificateValid(user, today = serverTodayISO()) {
+  const certificate = user.certificate;
+  return Boolean(certificate && certificate.completed === true &&
+    isValidISODate(certificate.expiryDate) && certificate.expiryDate >= today);
+}
+
+function hasBookingConflict(equipmentId, date, startTime, endTime) {
+  return bookings.some(booking =>
+    booking.equipmentId === equipmentId &&
+    booking.date === date &&
+    booking.status !== "rejected" &&
+    startTime < booking.endTime &&
+    endTime > booking.startTime
+  );
 }
 
 function publicUser(user) {
@@ -528,14 +598,26 @@ function allowRegistration(request) {
 }
 
 function persistUsers() {
-  const contents = JSON.stringify(users, null, 2);
   const operation = persistQueue.then(async () => {
+    const contents = JSON.stringify(users, null, 2);
     await fs.mkdir(DATA_DIR, { recursive: true });
     const temporary = `${USERS_FILE}.${crypto.randomUUID()}.tmp`;
     await fs.writeFile(temporary, contents, { mode: 0o600 });
     await fs.rename(temporary, USERS_FILE);
   });
   persistQueue = operation.catch(() => {});
+  return operation;
+}
+
+function persistBookings() {
+  const operation = bookingsPersistQueue.then(async () => {
+    const contents = JSON.stringify(bookings, null, 2);
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const temporary = `${BOOKINGS_FILE}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(temporary, contents, { mode: 0o600 });
+    await fs.rename(temporary, BOOKINGS_FILE);
+  });
+  bookingsPersistQueue = operation.catch(() => {});
   return operation;
 }
 
@@ -590,6 +672,178 @@ async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
     const user = getSessionUser(request, response);
     sendJson(response, 200, { user: user ? publicUser(user) : null });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/bookings") {
+    const user = authorize(request, response, ["bookings:read:own", "bookings:read:all"]);
+    if (!user) return;
+    const result = hasPermission(user, "bookings:read:all")
+      ? bookings
+      : bookings.filter(booking => canAccessBooking(user, booking));
+    sendJson(response, 200, { bookings: result });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/bookings") {
+    const user = authorize(request, response, "bookings:create");
+    if (!user) return;
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+      return;
+    }
+
+    const equipment = EQUIPMENT.find(item => item.id === body.equipmentId);
+    const date = body.date;
+    const startTime = body.startTime;
+    const endTime = body.endTime;
+    if (!equipment || equipment.status !== "available" ||
+        !isValidISODate(date) || date < serverTodayISO() ||
+        typeof startTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) ||
+        typeof endTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime) ||
+        endTime <= startTime) {
+      sendJson(response, 400, { error: "Jihoz, sana yoki vaqt ma’lumotlari yaroqsiz." });
+      return;
+    }
+    if (!isCertificateValid(user)) {
+      sendJson(response, 403, { error: "Faol xavfsizlik sertifikati talab qilinadi." });
+      return;
+    }
+    if (hasBookingConflict(equipment.id, date, startTime, endTime)) {
+      sendJson(response, 409, { error: "Bu jihoz tanlangan vaqtda band." });
+      return;
+    }
+
+    const booking = {
+      id: crypto.randomUUID(),
+      studentId: user.id,
+      equipmentId: equipment.id,
+      date,
+      startTime,
+      endTime,
+      status: "pending"
+    };
+    bookings.push(booking);
+    try {
+      await persistBookings();
+    } catch (error) {
+      bookings = bookings.filter(item => item.id !== booking.id);
+      throw error;
+    }
+    sendJson(response, 201, { booking });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/certificates/me") {
+    const user = authorize(request, response, "certificate:read:own");
+    if (!user) return;
+    sendJson(response, 200, { certificate: user.certificate || null });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/certificates/me/renew") {
+    const user = authorize(request, response, "certificate:renew:own");
+    if (!user) return;
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+      return;
+    }
+    const next = new Date();
+    next.setFullYear(next.getFullYear() + 1);
+    const certificate = {
+      completed: true,
+      expiryDate: next.toISOString().slice(0, 10)
+    };
+    const previousCertificate = user.certificate;
+    user.certificate = certificate;
+    try {
+      await persistUsers();
+    } catch (error) {
+      if (previousCertificate) user.certificate = previousCertificate;
+      else delete user.certificate;
+      throw error;
+    }
+    sendJson(response, 200, { certificate });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/reports/bookings") {
+    const user = authorize(request, response, "reports:read");
+    if (!user) return;
+    const counts = {
+      total: bookings.length,
+      pending: bookings.filter(booking => booking.status === "pending").length,
+      approved: bookings.filter(booking => booking.status === "approved").length,
+      rejected: bookings.filter(booking => booking.status === "rejected").length
+    };
+    const equipment = EQUIPMENT.map(item => {
+      const equipmentBookings = bookings.filter(booking => booking.equipmentId === item.id);
+      return {
+        equipmentId: item.id,
+        name: item.name,
+        room: item.room,
+        total: equipmentBookings.length,
+        approved: equipmentBookings.filter(booking => booking.status === "approved").length
+      };
+    });
+    sendJson(response, 200, { counts, equipment });
+    return;
+  }
+
+  const bookingMatch = url.pathname.match(/^\/api\/bookings\/([^/]+)$/);
+  if (bookingMatch && request.method === "PATCH") {
+    const user = authorize(request, response, "bookings:decide");
+    if (!user) return;
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !["approved", "rejected"].includes(body.decision)) {
+      sendJson(response, 400, { error: "Qaror yaroqsiz." });
+      return;
+    }
+    const booking = bookings.find(item => item.id === bookingMatch[1]);
+    if (!booking) {
+      sendJson(response, 404, { error: "Bandlash topilmadi." });
+      return;
+    }
+    if (booking.status !== "pending") {
+      sendJson(response, 409, { error: "Faqat kutilayotgan bandlashni hal qilish mumkin." });
+      return;
+    }
+    const previousStatus = booking.status;
+    booking.status = body.decision;
+    try {
+      await persistBookings();
+    } catch (error) {
+      booking.status = previousStatus;
+      throw error;
+    }
+    sendJson(response, 200, { booking });
+    return;
+  }
+
+  if (bookingMatch && request.method === "DELETE") {
+    const user = authorize(request, response, "bookings:cancel:own");
+    if (!user) return;
+    const bookingIndex = bookings.findIndex(item => item.id === bookingMatch[1]);
+    const booking = bookingIndex >= 0 ? bookings[bookingIndex] : null;
+    if (!booking || !canAccessBooking(user, booking)) {
+      sendJson(response, 404, { error: "Bandlash topilmadi." });
+      return;
+    }
+    if (booking.status === "rejected") {
+      sendJson(response, 409, { error: "Rad etilgan bandlashni bekor qilib bo‘lmaydi." });
+      return;
+    }
+    bookings.splice(bookingIndex, 1);
+    try {
+      await persistBookings();
+    } catch (error) {
+      bookings.splice(bookingIndex, 0, booking);
+      throw error;
+    }
+    sendJson(response, 200, { success: true });
     return;
   }
 
@@ -767,11 +1021,8 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/setup") {
-    const user = getSessionUser(request, response);
-    if (!user) {
-      sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
-      return;
-    }
+    const user = authorize(request, response, "account:totp:manage");
+    if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
@@ -806,11 +1057,8 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/confirm") {
-    const user = getSessionUser(request, response);
-    if (!user) {
-      sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
-      return;
-    }
+    const user = authorize(request, response, "account:totp:manage");
+    if (!user) return;
     const body = await readJson(request);
     const pending = pendingTotpSetups.get(user.id);
     if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -854,11 +1102,8 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/auth/totp/disable") {
-    const user = getSessionUser(request, response);
-    if (!user) {
-      sendJson(response, 401, { error: "Davom etish uchun tizimga kiring." });
-      return;
-    }
+    const user = authorize(request, response, "account:totp:manage");
+    if (!user) return;
     const body = await readJson(request);
     if (!body || typeof body !== "object" || Array.isArray(body) || !user.totpSecretEncrypted) {
       sendJson(response, 400, { error: "Ikki bosqichli tasdiqlash yoqilmagan." });
@@ -1061,6 +1306,14 @@ async function start() {
     if (error.code !== "ENOENT") throw error;
     users = [];
     await persistUsers();
+  }
+  try {
+    bookings = JSON.parse(await fs.readFile(BOOKINGS_FILE, "utf8"));
+    if (!Array.isArray(bookings)) throw new Error("Booking data must be an array.");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    bookings = [];
+    await persistBookings();
   }
   if (users.some(user => user.totpSecretEncrypted)) getTotpEncryptionKey();
   await provisionStaffFromEnvironment();

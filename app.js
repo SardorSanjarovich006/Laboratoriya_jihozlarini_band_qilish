@@ -6,44 +6,14 @@ const EQUIPMENT = [
   { id: "microscope", name: "Elektron mikroskop Lab-500", room: "Biologiya lab. 305", status: "active" }
 ];
 
-const STORAGE_KEY = "labBookingSystem";
-
 function todayISO() {
   const date = new Date();
   const offset = date.getTimezoneOffset();
   return new Date(date.getTime() - offset * 60000).toISOString().slice(0, 10);
 }
 
-function createDefaultState() {
-  return {
-    currentRole: null,
-    certificates: {
-      "S-2402-21": { completed: true, expiryDate: "2027-06-30" }
-    },
-    bookings: [
-      { id: 1, studentId: "S-2402-21", equipmentId: "microscope", date: todayISO(), startTime: "10:00", endTime: "11:30", status: "approved" }
-    ]
-  };
-}
-
-function loadState() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (!saved) return createDefaultState();
-  try {
-    return { ...createDefaultState(), ...JSON.parse(saved) };
-  } catch {
-    return createDefaultState();
-  }
-}
-
-let state = loadState();
-state.currentRole = null;
+let state = { currentRole: null, certificates: {}, bookings: [], report: null };
 let currentUser = null;
-
-function saveState() {
-  const { currentRole, ...persistedState } = state;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(persistedState));
-}
 
 function isCertificateValid(studentId, now = todayISO()) {
   const certificate = state.certificates[studentId];
@@ -73,6 +43,11 @@ function setView(name) {
   if (name === "bookings") renderBookings();
   if (name === "certificate") renderCertificate();
   if (name === "report") renderReport();
+  if (name === "report" && currentUser && currentUser.role === "chair") {
+    refreshReport()
+      .then(renderReport)
+      .catch(error => showToast(error.message));
+  }
 }
 
 function renderEquipment() {
@@ -100,11 +75,11 @@ function renderBookings() {
     const equipment = EQUIPMENT.find(item => item.id === booking.equipmentId);
     const actions = state.currentRole === "lab" && booking.status === "pending"
       ? `<div class="booking-actions">
-          <button onclick="decideBooking(${booking.id}, 'approved')">Tasdiqlash</button>
-          <button class="secondary" onclick="decideBooking(${booking.id}, 'rejected')">Rad etish</button>
+          <button onclick="decideBooking('${booking.id}', 'approved')">Tasdiqlash</button>
+          <button class="secondary" onclick="decideBooking('${booking.id}', 'rejected')">Rad etish</button>
         </div>`
       : currentUser && currentUser.role === "student" && booking.status !== "rejected"
-        ? `<button class="secondary" onclick="cancelBooking(${booking.id})">Bekor qilish</button>`
+        ? `<button class="secondary" onclick="cancelBooking('${booking.id}')">Bekor qilish</button>`
       : "";
     const label = { pending: "Kutilmoqda", approved: "Tasdiqlangan", rejected: "Rad etilgan" }[booking.status];
     return `<article class="booking">
@@ -121,12 +96,11 @@ function renderBookings() {
 }
 
 function renderReport() {
-  const counts = {
-    total: state.bookings.length,
-    pending: state.bookings.filter(booking => booking.status === "pending").length,
-    approved: state.bookings.filter(booking => booking.status === "approved").length,
-    rejected: state.bookings.filter(booking => booking.status === "rejected").length
+  const report = state.report || {
+    counts: { total: 0, pending: 0, approved: 0, rejected: 0 },
+    equipment: []
   };
+  const counts = report.counts;
 
   document.getElementById("reportStats").innerHTML = `
     <article><span>Jami</span><strong>${counts.total}</strong></article>
@@ -134,12 +108,10 @@ function renderReport() {
     <article><span>Tasdiqlangan</span><strong>${counts.approved}</strong></article>
     <article><span>Rad etilgan</span><strong>${counts.rejected}</strong></article>`;
 
-  document.getElementById("equipmentReport").innerHTML = EQUIPMENT.map(equipment => {
-    const bookings = state.bookings.filter(booking => booking.equipmentId === equipment.id);
-    const approved = bookings.filter(booking => booking.status === "approved").length;
+  document.getElementById("equipmentReport").innerHTML = report.equipment.map(equipment => {
     return `<article class="report-row">
       <div><strong>${equipment.name}</strong><p>${equipment.room}</p></div>
-      <div class="report-values"><span>Jami: ${bookings.length}</span><span>Tasdiqlangan: ${approved}</span></div>
+      <div class="report-values"><span>Jami: ${equipment.total}</span><span>Tasdiqlangan: ${equipment.approved}</span></div>
     </article>`;
   }).join("");
 }
@@ -172,22 +144,31 @@ function openBooking(equipmentId) {
   document.getElementById("bookingDialog").showModal();
 }
 
-function decideBooking(id, decision) {
-  const booking = state.bookings.find(item => item.id === id);
-  if (!booking) return;
-  booking.status = decision;
-  saveState();
-  renderBookings();
-  showToast(decision === "approved" ? "Bandlash tasdiqlandi." : "Bandlash rad etildi.");
+async function decideBooking(id, decision) {
+  try {
+    const result = await requestApi(`/api/bookings/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ decision })
+    });
+    state.bookings = state.bookings.map(booking =>
+      booking.id === result.booking.id ? result.booking : booking
+    );
+    renderBookings();
+    showToast(decision === "approved" ? "Bandlash tasdiqlandi." : "Bandlash rad etildi.");
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
-function cancelBooking(id) {
-  const booking = state.bookings.find(item => item.id === id);
-  if (!currentUser || !booking || booking.studentId !== currentUser.id) return;
-  state.bookings = state.bookings.filter(item => item.id !== id);
-  saveState();
-  renderBookings();
-  showToast("Bandlash bekor qilindi.");
+async function cancelBooking(id) {
+  try {
+    await requestApi(`/api/bookings/${encodeURIComponent(id)}`, { method: "DELETE" });
+    state.bookings = state.bookings.filter(booking => booking.id !== id);
+    renderBookings();
+    showToast("Bandlash bekor qilindi.");
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
 function hasBookingConflict(equipmentId, date, startTime, endTime) {
@@ -200,26 +181,31 @@ function hasBookingConflict(equipmentId, date, startTime, endTime) {
   );
 }
 
-function renewCertificate() {
-  const next = new Date();
-  next.setFullYear(next.getFullYear() + 1);
-  state.certificates[currentUser.id] = {
-    completed: true,
-    expiryDate: next.toISOString().slice(0, 10)
-  };
-  saveState();
-  renderCertificate();
-  renderEquipment();
-  showToast("Sertifikat avtomatik yangilandi.");
+async function renewCertificate() {
+  try {
+    const result = await requestApi("/api/certificates/me/renew", {
+      method: "POST",
+      body: "{}"
+    });
+    state.certificates[currentUser.id] = result.certificate;
+    renderCertificate();
+    renderEquipment();
+    showToast("Sertifikat avtomatik yangilandi.");
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
 window.showViewAndBookings = function () {
   setView("bookings");
 };
 
-function enterApp(user) {
+async function enterApp(user) {
   currentUser = user;
   state.currentRole = user.role;
+  state.bookings = [];
+  state.certificates = {};
+  state.report = null;
   document.getElementById("loginView").hidden = true;
   document.getElementById("appView").hidden = false;
   document.getElementById("logoutButton").hidden = false;
@@ -227,6 +213,22 @@ function enterApp(user) {
   document.getElementById("certificateTab").hidden = user.role !== "student";
   document.getElementById("reportTab").hidden = user.role !== "chair";
   document.getElementById("bookingTab").hidden = false;
+  try {
+    const [bookingResult, certificateResult, reportResult] = await Promise.all([
+      requestApi("/api/bookings"),
+      user.role === "student"
+        ? requestApi("/api/certificates/me")
+        : Promise.resolve(null),
+      user.role === "chair"
+        ? requestApi("/api/reports/bookings")
+        : Promise.resolve(null)
+    ]);
+    state.bookings = bookingResult.bookings;
+    if (certificateResult) state.certificates[user.id] = certificateResult.certificate;
+    state.report = reportResult;
+  } catch (error) {
+    showToast(`Ma’lumotlarni yuklab bo‘lmadi: ${error.message}`);
+  }
   updateTotpSettings(user);
   setView("equipment");
 }
@@ -244,6 +246,11 @@ async function requestApi(path, options = {}) {
     throw error;
   }
   return result;
+}
+
+async function refreshReport() {
+  const result = await requestApi("/api/reports/bookings");
+  state.report = result;
 }
 
 function showAuthError(message) {
@@ -314,7 +321,7 @@ document.getElementById("loginForm").addEventListener("submit", async event => {
     document.querySelector("#totpField input").disabled = true;
     document.querySelector("#totpField input").required = false;
     showAuthError("");
-    enterApp(result.user);
+    await enterApp(result.user);
   } catch (error) {
     if (error.requiresTotp) {
       const field = document.getElementById("totpField");
@@ -341,7 +348,7 @@ document.getElementById("registerForm").addEventListener("submit", async event =
     });
     event.currentTarget.reset();
     showAuthError("");
-    enterApp(result.user);
+    await enterApp(result.user);
   } catch (error) {
     showAuthError(error.message);
   }
@@ -388,7 +395,7 @@ document.getElementById("totpLoginForm").addEventListener("submit", async event 
     });
     event.currentTarget.reset();
     window.history.replaceState(null, "", window.location.pathname);
-    enterApp(result.user);
+    await enterApp(result.user);
   } catch (error) {
     showAuthError(error.message);
   }
@@ -456,6 +463,9 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
   }
   currentUser = null;
   state.currentRole = null;
+  state.bookings = [];
+  state.certificates = {};
+  state.report = null;
   document.getElementById("appView").hidden = true;
   document.getElementById("loginView").hidden = false;
   document.getElementById("logoutButton").hidden = true;
@@ -472,7 +482,7 @@ document.getElementById("cancelBooking").addEventListener("click", () => {
   document.getElementById("bookingDialog").close();
 });
 
-document.getElementById("bookingForm").addEventListener("submit", event => {
+document.getElementById("bookingForm").addEventListener("submit", async event => {
   event.preventDefault();
   if (!canBookEquipment()) {
     document.getElementById("bookingDialog").close();
@@ -494,25 +504,23 @@ document.getElementById("bookingForm").addEventListener("submit", event => {
 
   const equipmentId = document.getElementById("equipmentId").value;
   if (hasBookingConflict(equipmentId, date, startTime, endTime)) {
-    document.getElementById("bookingDialog").close();
     showToast("Bu jihoz tanlangan vaqtda band.");
     return;
   }
 
-  state.bookings.push({
-    id: Date.now(),
-    studentId: currentUser.id,
-    equipmentId,
-    date,
-    startTime,
-    endTime,
-    status: "pending"
-  });
-  saveState();
-  document.getElementById("bookingDialog1").close();
-  event.target.reset();
-  renderBookings();
-  showToast("Laborant tasdig‘i uchun so‘rov yuborildi.");
+  try {
+    const result = await requestApi("/api/bookings", {
+      method: "POST",
+      body: JSON.stringify({ equipmentId, date, startTime, endTime })
+    });
+    state.bookings.push(result.booking);
+    document.getElementById("bookingDialog").close();
+    event.target.reset();
+    renderBookings();
+    showToast("Laborant tasdig‘i uchun so‘rov yuborildi.");
+  } catch (error) {
+    showToast(error.message);
+  }
 });
 
 const authError = new URLSearchParams(window.location.search).get("authError");
@@ -530,7 +538,7 @@ if (authError) {
 }
 
 requestApi("/api/auth/me")
-  .then(result => {
-    if (result.user && !resetToken && totpLogin !== "1") enterApp(result.user);
+  .then(async result => {
+    if (result.user && !resetToken && totpLogin !== "1") await enterApp(result.user);
   })
   .catch(error => showAuthError(`Server bilan bog‘lanib bo‘lmadi: ${error.message}`));
