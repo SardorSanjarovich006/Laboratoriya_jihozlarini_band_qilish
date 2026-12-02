@@ -12,10 +12,15 @@ function todayISO() {
   return new Date(date.getTime() - offset * 60000).toISOString().slice(0, 10);
 }
 
+function utcTodayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
 let state = { currentRole: null, certificates: {}, bookings: [], report: null, students: [] };
 let currentUser = null;
+let certificateExpiryTimer = null;
 
-function isCertificateValid(studentId, now = todayISO()) {
+function isCertificateValid(studentId, now = utcTodayISO()) {
   const certificate = state.certificates[studentId];
   return Boolean(certificate && certificate.completed && certificate.expiryDate >= now);
 }
@@ -23,6 +28,23 @@ function isCertificateValid(studentId, now = todayISO()) {
 function canBookEquipment() {
   if (!currentUser || currentUser.role !== "student") return false;
   return isCertificateValid(currentUser.id);
+}
+
+function scheduleCertificateExpiryRefresh() {
+  window.clearTimeout(certificateExpiryTimer);
+  certificateExpiryTimer = null;
+  if (!canBookEquipment()) return;
+
+  const now = new Date();
+  const nextUtcDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  certificateExpiryTimer = window.setTimeout(refreshCertificateAccess, nextUtcDay - now.getTime());
+}
+
+function refreshCertificateAccess() {
+  if (!currentUser || currentUser.role !== "student") return;
+  renderEquipment();
+  if (!document.getElementById("certificateView").hidden) renderCertificate();
+  scheduleCertificateExpiryRefresh();
 }
 
 function showToast(message) {
@@ -147,7 +169,7 @@ function renderInstructionCertificates() {
 
   const student = state.students.find(item => item.id === select.value);
   const certificate = student && student.certificate;
-  const active = Boolean(certificate && certificate.completed && certificate.expiryDate >= todayISO());
+  const active = Boolean(certificate && certificate.completed && certificate.expiryDate >= utcTodayISO());
   document.getElementById("instructionCertificateStatus").textContent = student
     ? certificate
       ? `${active ? "Faol" : "Muddati tugagan"} — amal qilish muddati: ${certificate.expiryDate}`
@@ -209,6 +231,8 @@ window.showViewAndBookings = function () {
 };
 
 async function enterApp(user) {
+  window.clearTimeout(certificateExpiryTimer);
+  certificateExpiryTimer = null;
   currentUser = user;
   state.currentRole = user.role;
   state.bookings = [];
@@ -243,6 +267,7 @@ async function enterApp(user) {
   } catch (error) {
     showToast(`Ma’lumotlarni yuklab bo‘lmadi: ${error.message}`);
   }
+  scheduleCertificateExpiryRefresh();
   updateTotpSettings(user);
   setView("equipment");
 }
@@ -476,6 +501,8 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
     return;
   }
   currentUser = null;
+  window.clearTimeout(certificateExpiryTimer);
+  certificateExpiryTimer = null;
   state.currentRole = null;
   state.bookings = [];
   state.certificates = {};
@@ -487,6 +514,10 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
   document.getElementById("sessionName").textContent = "Tizimga kirish";
   document.getElementById("totpSecret").textContent = "";
   document.getElementById("totpUri").textContent = "";
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshCertificateAccess();
 });
 
 document.querySelectorAll(".tabs .tab").forEach(tab => {
