@@ -363,7 +363,8 @@ document.querySelectorAll(".backToLogin").forEach(button => {
 
 document.getElementById("loginForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/login", {
       method: "POST",
@@ -373,7 +374,7 @@ document.getElementById("loginForm").addEventListener("submit", async event => {
         totpCode: form.get("totpCode")
       })
     });
-    event.currentTarget.reset();
+    submittedForm.reset();
     document.getElementById("totpField").hidden = true;
     document.querySelector("#totpField input").disabled = true;
     document.querySelector("#totpField input").required = false;
@@ -393,7 +394,8 @@ document.getElementById("loginForm").addEventListener("submit", async event => {
 
 document.getElementById("registerForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/register", {
       method: "POST",
@@ -403,7 +405,7 @@ document.getElementById("registerForm").addEventListener("submit", async event =
         password: form.get("password")
       })
     });
-    event.currentTarget.reset();
+    submittedForm.reset();
     showAuthError("");
     await enterApp(result.user);
   } catch (error) {
@@ -427,13 +429,14 @@ document.getElementById("passwordResetRequestForm").addEventListener("submit", a
 
 document.getElementById("passwordResetForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/password-reset/confirm", {
       method: "POST",
       body: JSON.stringify({ token: form.get("token"), password: form.get("password") })
     });
-    event.currentTarget.reset();
+    submittedForm.reset();
     window.history.replaceState(null, "", window.location.pathname);
     showAuthMode("login");
     showAuthError(result.message);
@@ -444,13 +447,14 @@ document.getElementById("passwordResetForm").addEventListener("submit", async ev
 
 document.getElementById("totpLoginForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/totp/google-confirm", {
       method: "POST",
       body: JSON.stringify({ code: form.get("code") })
     });
-    event.currentTarget.reset();
+    submittedForm.reset();
     window.history.replaceState(null, "", window.location.pathname);
     await enterApp(result.user);
   } catch (error) {
@@ -460,14 +464,15 @@ document.getElementById("totpLoginForm").addEventListener("submit", async event 
 
 document.getElementById("totpSetupForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/totp/setup", {
       method: "POST",
       body: JSON.stringify({ password: form.get("password") })
     });
-    event.currentTarget.reset();
-    event.currentTarget.hidden = true;
+    submittedForm.reset();
+    submittedForm.hidden = true;
     document.getElementById("totpSecret").textContent = result.secret;
     document.getElementById("totpUri").textContent = result.otpauthUrl;
     document.getElementById("totpEnrollment").hidden = false;
@@ -479,14 +484,15 @@ document.getElementById("totpSetupForm").addEventListener("submit", async event 
 
 document.getElementById("totpConfirmForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/totp/confirm", {
       method: "POST",
       body: JSON.stringify({ code: form.get("code") })
     });
     currentUser = result.user;
-    event.currentTarget.reset();
+    submittedForm.reset();
     updateTotpSettings(currentUser);
     showSecurityMessage("Ikki bosqichli tasdiqlash yoqildi.");
   } catch (error) {
@@ -496,14 +502,15 @@ document.getElementById("totpConfirmForm").addEventListener("submit", async even
 
 document.getElementById("totpDisableForm").addEventListener("submit", async event => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const submittedForm = event.currentTarget;
+  const form = new FormData(submittedForm);
   try {
     const result = await requestApi("/api/auth/totp/disable", {
       method: "POST",
       body: JSON.stringify({ password: form.get("password"), code: form.get("code") })
     });
     currentUser = result.user;
-    event.currentTarget.reset();
+    submittedForm.reset();
     updateTotpSettings(currentUser);
     showSecurityMessage("Ikki bosqichli tasdiqlash o‘chirildi.");
   } catch (error) {
