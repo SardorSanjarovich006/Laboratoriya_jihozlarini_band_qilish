@@ -81,7 +81,7 @@ Talaba jihozni band qila olishi uchun uning hisob identifikatoriga biriktirilgan
 - `completed = true`;
 - amal qilish muddati bugungi sanadan keyin bo‘lishi kerak.
 
-Sertifikat muddati tugaganda ruxsat avtomatik o‘chadi. Talaba sertifikat bo‘limida faqat o‘z sertifikatini yangilashi mumkin.
+Sertifikat muddati tugaganda ruxsat avtomatik o‘chadi. Talaba sertifikatni o‘zi chiqara yoki yangilay olmaydi: faqat Laborant instruktaj amalda o‘tilganini tekshirib, talaba hisobiga bog‘langan server yozuvini yaratadi yoki yangilaydi. Amal qilish muddati server tomonidan bir yilga belgilanadi; tasdiqlovchi laborant va instruktaj vaqti yozuvda saqlanadi. Bandlash endpointi sertifikatni har safar serverda tekshiradi.
 
 ## Rollarga ko‘ra imkoniyatlar
 
@@ -92,8 +92,9 @@ Sertifikat muddati tugaganda ruxsat avtomatik o‘chadi. Talaba sertifikat bo‘
 | `PATCH /api/bookings/{id}` | — | Kutilayotganini tasdiqlash/rad etish | — |
 | `DELETE /api/bookings/{id}` | Faqat o‘ziniki, rad etilmagan | — | — |
 | `GET /api/certificates/me` | Faqat o‘ziniki | — | — |
-| `POST /api/certificates/me/renew` | Faqat o‘ziniki | — | — |
+| `GET /api/students` | — | Talabalar va sertifikat holati | — |
+| `POST /api/students/{id}/instruction-certificate` | — | Mavjud talaba uchun instruktajni qayd etish | — |
 | `GET /api/reports/bookings` | — | — | Ruxsat |
 | `POST /api/auth/totp/*` | O‘z hisobi | O‘z hisobi | O‘z hisobi |
 
-Bu qoidalar serverdagi ruxsatlar matritsasida qo‘llanadi; UI’dagi yashirishlar faqat qulaylik uchun. Bandlash yaratishda egasi sessiyadan olinadi, jihoz/sana/vaqt, faol sertifikat va to‘qnashuv serverda tekshiriladi. Bandlashni o‘chirishda server egasini tekshiradi; boshqa foydalanuvchining bandlash ID’si bilan murojaat qilish `404` qaytaradi. Himoyalangan endpointlarda sessiya va rol tekshiriladi; ommaviy login/ro‘yxatdan o‘tish/tiklash endpointlari o‘zlarining credential yoki token tekshiruvlaridan foydalanadi.
+Bu qoidalar serverdagi ruxsatlar matritsasida qo‘llanadi; UI’dagi yashirishlar faqat qulaylik uchun. Sertifikat berish endpointi rol bilan birga maqsadli hisobning `student` ekanini ham tekshiradi; muddati yoki egasi mijozdan olinmaydi. Bandlash yaratishda egasi sessiyadan olinadi, jihoz/sana/vaqt, faol sertifikat va to‘qnashuv serverda tekshiriladi. Bandlashni o‘chirishda server egasini tekshiradi; boshqa foydalanuvchining bandlash ID’si bilan murojaat qilish `404` qaytaradi. Himoyalangan endpointlarda sessiya va rol tekshiriladi; ommaviy login/ro‘yxatdan o‘tish/tiklash endpointlari o‘zlarining credential yoki token tekshiruvlaridan foydalanadi.

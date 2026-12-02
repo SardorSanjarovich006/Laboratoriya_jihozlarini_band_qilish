@@ -32,10 +32,15 @@ const ROLE_PERMISSIONS = {
     "bookings:read:own",
     "bookings:create",
     "bookings:cancel:own",
-    "certificate:read:own",
-    "certificate:renew:own"
+    "certificate:read:own"
   ]),
-  lab: new Set(["account:totp:manage", "bookings:read:all", "bookings:decide"]),
+  lab: new Set([
+    "account:totp:manage",
+    "bookings:read:all",
+    "bookings:decide",
+    "certificate:read:all",
+    "certificate:issue"
+  ]),
   chair: new Set(["account:totp:manage", "bookings:read:all", "reports:read"])
 };
 const EQUIPMENT = [
@@ -134,6 +139,15 @@ function isCertificateValid(user, today = serverTodayISO()) {
   const certificate = user.certificate;
   return Boolean(certificate && certificate.completed === true &&
     isValidISODate(certificate.expiryDate) && certificate.expiryDate >= today);
+}
+
+function publicCertificate(certificate) {
+  if (!certificate) return null;
+  return {
+    completed: certificate.completed === true,
+    expiryDate: certificate.expiryDate,
+    completedAt: certificate.completedAt || null
+  };
 }
 
 function hasBookingConflict(equipmentId, date, startTime, endTime) {
@@ -738,34 +752,58 @@ async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/certificates/me") {
     const user = authorize(request, response, "certificate:read:own");
     if (!user) return;
-    sendJson(response, 200, { certificate: user.certificate || null });
+    sendJson(response, 200, { certificate: publicCertificate(user.certificate) });
     return;
   }
 
-  if (request.method === "POST" && url.pathname === "/api/certificates/me/renew") {
-    const user = authorize(request, response, "certificate:renew:own");
+  if (request.method === "GET" && url.pathname === "/api/students") {
+    const user = authorize(request, response, "certificate:read:all");
+    if (!user) return;
+    const students = users
+      .filter(item => item.role === "student")
+      .map(item => ({
+        id: item.id,
+        name: item.name,
+        email: item.email,
+        certificate: publicCertificate(item.certificate)
+      }));
+    sendJson(response, 200, { students });
+    return;
+  }
+
+  const certificateMatch = url.pathname.match(/^\/api\/students\/([^/]+)\/instruction-certificate$/);
+  if (request.method === "POST" && certificateMatch) {
+    const user = authorize(request, response, "certificate:issue");
     if (!user) return;
     const body = await readJson(request);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      sendJson(response, 400, { error: "So‘rov formati noto‘g‘ri." });
+    if (!body || typeof body !== "object" || Array.isArray(body) || body.completed !== true) {
+      sendJson(response, 400, { error: "Instruktaj yakunlanganini tasdiqlash talab qilinadi." });
       return;
     }
+    const student = users.find(item => item.id === certificateMatch[1] && item.role === "student");
+    if (!student) {
+      sendJson(response, 404, { error: "Talaba topilmadi." });
+      return;
+    }
+
     const next = new Date();
     next.setFullYear(next.getFullYear() + 1);
     const certificate = {
       completed: true,
-      expiryDate: next.toISOString().slice(0, 10)
+      expiryDate: next.toISOString().slice(0, 10),
+      completedAt: new Date().toISOString(),
+      issuedBy: user.id
     };
-    const previousCertificate = user.certificate;
-    user.certificate = certificate;
+    const previousCertificate = student.certificate;
+    student.certificate = certificate;
     try {
       await persistUsers();
     } catch (error) {
-      if (previousCertificate) user.certificate = previousCertificate;
-      else delete user.certificate;
+      if (previousCertificate) student.certificate = previousCertificate;
+      else delete student.certificate;
       throw error;
     }
-    sendJson(response, 200, { certificate });
+    sendJson(response, 200, { certificate: publicCertificate(certificate) });
     return;
   }
 

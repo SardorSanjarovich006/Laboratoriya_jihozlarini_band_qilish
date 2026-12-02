@@ -90,6 +90,7 @@
         <button class="tab active" data-view="equipment">Jihozlar</button>
         <button class="tab" data-view="bookings" id="bookingTab">Bandlashlar</button>
         <button class="tab" data-view="certificate" id="certificateTab">Sertifikat</button>
+        <button class="tab" data-view="instructions" id="instructionsTab" hidden>Instruktajlar</button>
         <button class="tab" data-view="report" id="reportTab" hidden>Hisobot</button>
         <button class="tab" data-view="security" id="securityTab">Xavfsizlik</button>
       </nav>
@@ -122,6 +123,25 @@
           </div>
           <div id="certificateStatus"></div>
           <div id="certificateActions"></div>
+        </div>
+      </section>
+
+      <section id="instructionsView" class="view" hidden>
+        <div class="card security-card">
+          <div>
+            <p class="eyebrow">Laborant amali</p>
+            <h2>Xavfsizlik instruktaji</h2>
+            <p>Instruktajdan o‘tgan talabani tanlab, tasdiqni serverda qayd eting.</p>
+          </div>
+          <form id="instructionCertificateForm">
+            <label>Talaba
+              <select id="instructionStudent" required>
+                <option value="">Talabani tanlang</option>
+              </select>
+            </label>
+            <p id="instructionCertificateStatus" role="status">Talabani tanlang.</p>
+            <button id="issueInstructionCertificate" type="submit" disabled>Instruktajdan o‘tganini tasdiqlash</button>
+          </form>
         </div>
       </section>
 

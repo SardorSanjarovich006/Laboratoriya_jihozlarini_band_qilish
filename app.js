@@ -12,7 +12,7 @@ function todayISO() {
   return new Date(date.getTime() - offset * 60000).toISOString().slice(0, 10);
 }
 
-let state = { currentRole: null, certificates: {}, bookings: [], report: null };
+let state = { currentRole: null, certificates: {}, bookings: [], report: null, students: [] };
 let currentUser = null;
 
 function isCertificateValid(studentId, now = todayISO()) {
@@ -42,6 +42,7 @@ function setView(name) {
   if (name === "equipment") renderEquipment();
   if (name === "bookings") renderBookings();
   if (name === "certificate") renderCertificate();
+  if (name === "instructions") renderInstructionCertificates();
   if (name === "report") renderReport();
   if (name === "report" && currentUser && currentUser.role === "chair") {
     refreshReport()
@@ -125,12 +126,34 @@ function renderCertificate() {
 
   const certificate = state.certificates[currentUser.id];
   const valid = isCertificateValid(currentUser.id);
+  const certificateStatus = !certificate
+    ? "Tasdiq kutilmoqda"
+    : valid ? "Faol" : "Muddati tugagan";
   document.getElementById("certificateStatus").innerHTML = `
-    <span class="status ${valid ? "available" : "expired"}">${valid ? "Faol" : "Muddati tugagan"}</span>
+    <span class="status ${valid ? "available" : "expired"}">${certificateStatus}</span>
     <p style="margin:8px 0 0">Amal qilish muddati: ${certificate ? certificate.expiryDate : "Sertifikat mavjud emas"}</p>`;
-  document.getElementById("certificateActions").innerHTML = valid
-    ? ""
-    : `<button onclick="renewCertificate()">Sertifikatni yangilash</button>`;
+  document.getElementById("certificateActions").textContent = valid
+    ? "Instruktaj qaydi faol."
+    : "Bandlash uchun xavfsizlik instruktajidan o‘tib, Laborant tasdig‘ini oling.";
+}
+
+function renderInstructionCertificates() {
+  const select = document.getElementById("instructionStudent");
+  const selectedStudentId = select.value;
+  while (select.options.length) select.remove(0);
+  select.add(new Option("Talabani tanlang", ""));
+  state.students.forEach(student => select.add(new Option(`${student.name} (${student.email})`, student.id)));
+  select.value = selectedStudentId;
+
+  const student = state.students.find(item => item.id === select.value);
+  const certificate = student && student.certificate;
+  const active = Boolean(certificate && certificate.completed && certificate.expiryDate >= todayISO());
+  document.getElementById("instructionCertificateStatus").textContent = student
+    ? certificate
+      ? `${active ? "Faol" : "Muddati tugagan"} — amal qilish muddati: ${certificate.expiryDate}`
+      : "Instruktaj qaydi mavjud emas."
+    : "Talabani tanlang.";
+  document.getElementById("issueInstructionCertificate").disabled = !student;
 }
 
 function openBooking(equipmentId) {
@@ -181,21 +204,6 @@ function hasBookingConflict(equipmentId, date, startTime, endTime) {
   );
 }
 
-async function renewCertificate() {
-  try {
-    const result = await requestApi("/api/certificates/me/renew", {
-      method: "POST",
-      body: "{}"
-    });
-    state.certificates[currentUser.id] = result.certificate;
-    renderCertificate();
-    renderEquipment();
-    showToast("Sertifikat avtomatik yangilandi.");
-  } catch (error) {
-    showToast(error.message);
-  }
-}
-
 window.showViewAndBookings = function () {
   setView("bookings");
 };
@@ -206,26 +214,32 @@ async function enterApp(user) {
   state.bookings = [];
   state.certificates = {};
   state.report = null;
+  state.students = [];
   document.getElementById("loginView").hidden = true;
   document.getElementById("appView").hidden = false;
   document.getElementById("logoutButton").hidden = false;
   document.getElementById("sessionName").textContent = `${user.name} · ${ROLE_LABELS[user.role]}`;
   document.getElementById("certificateTab").hidden = user.role !== "student";
+  document.getElementById("instructionsTab").hidden = user.role !== "lab";
   document.getElementById("reportTab").hidden = user.role !== "chair";
   document.getElementById("bookingTab").hidden = false;
   try {
-    const [bookingResult, certificateResult, reportResult] = await Promise.all([
+    const [bookingResult, certificateResult, reportResult, studentsResult] = await Promise.all([
       requestApi("/api/bookings"),
       user.role === "student"
         ? requestApi("/api/certificates/me")
         : Promise.resolve(null),
       user.role === "chair"
         ? requestApi("/api/reports/bookings")
+        : Promise.resolve(null),
+      user.role === "lab"
+        ? requestApi("/api/students")
         : Promise.resolve(null)
     ]);
     state.bookings = bookingResult.bookings;
     if (certificateResult) state.certificates[user.id] = certificateResult.certificate;
     state.report = reportResult;
+    if (studentsResult) state.students = studentsResult.students;
   } catch (error) {
     showToast(`Ma’lumotlarni yuklab bo‘lmadi: ${error.message}`);
   }
@@ -466,6 +480,7 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
   state.bookings = [];
   state.certificates = {};
   state.report = null;
+  state.students = [];
   document.getElementById("appView").hidden = true;
   document.getElementById("loginView").hidden = false;
   document.getElementById("logoutButton").hidden = true;
@@ -480,6 +495,26 @@ document.querySelectorAll(".tabs .tab").forEach(tab => {
 
 document.getElementById("cancelBooking").addEventListener("click", () => {
   document.getElementById("bookingDialog").close();
+});
+
+document.getElementById("instructionStudent").addEventListener("change", renderInstructionCertificates);
+
+document.getElementById("instructionCertificateForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const studentId = document.getElementById("instructionStudent").value;
+  if (!studentId) return;
+  try {
+    const result = await requestApi(
+      `/api/students/${encodeURIComponent(studentId)}/instruction-certificate`,
+      { method: "POST", body: JSON.stringify({ completed: true }) }
+    );
+    const student = state.students.find(item => item.id === studentId);
+    if (student) student.certificate = result.certificate;
+    renderInstructionCertificates();
+    showToast("Instruktaj tasdiqlandi; sertifikat bir yilga berildi.");
+  } catch (error) {
+    showToast(error.message);
+  }
 });
 
 document.getElementById("bookingForm").addEventListener("submit", async event => {
